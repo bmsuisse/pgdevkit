@@ -427,8 +427,17 @@ What it guarantees, and what you have to know:
 - **One run at a time** per tracking table and schemas (advisory lock, `RebuildInProgressError`).
 - **Checked on the database before swapping:** no shadow object may depend on an object of the live schema
   (a qualifier the rewriter missed), and no function body may name the shadow schema.
-- **Schema owner and schema-level privileges** (USAGE, CREATE) are copied to the new schema. Grants on the
-  objects inside belong in the files; `ALTER DEFAULT PRIVILEGES IN SCHEMA` is not carried over.
+- **Access is carried over.** The schema's owner and privileges, and the grants on its tables, views,
+  sequences, columns, routines and types, are copied to the objects of the new schema that have the same
+  name, and so are the `ALTER DEFAULT PRIVILEGES IN SCHEMA` settings (per creating role). So a separate
+  permissions file (`GRANT ... ON ALL TABLES IN SCHEMA ...`) that was applied to the live schema keeps
+  working. An object that is new in the rebuild gets only what the default privileges give it: grant
+  it in its own file, or put the permissions file into the build (it is rewritten like any other).
+- **The runner needs the rights to swap**, checked before anything is built (`InsufficientPrivilegesError`):
+  `CREATE` on the database, and membership in the roles that own each live schema and the objects in it
+  (renaming and `DROP ... CASCADE` need ownership).
+- **`<schema>_shadow` and `<schema>_old` are reserved names.** A rebuild drops them; the live names, those
+  two, and the tracking table must not overlap, and the tracking table cannot live in a swapped schema.
 - The connection must be opened with `autocommit=True`; each step runs in its own `transaction()`.
 
 As a library (`pgdevkit.swap`):

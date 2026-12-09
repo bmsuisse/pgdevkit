@@ -46,6 +46,12 @@ FROM deps
 JOIN pg_class c ON deps.classid = 'pg_class'::regclass AND c.oid = deps.objid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 UNION ALL
+SELECT deps.ref_schema, deps.ref_name, n.nspname, ty.typname
+FROM deps
+JOIN pg_type ty ON deps.classid = 'pg_type'::regclass AND ty.oid = deps.objid
+JOIN pg_namespace n ON n.oid = ty.typnamespace
+WHERE ty.typrelid = 0 AND ty.typcategory <> 'A'
+UNION ALL
 SELECT deps.ref_schema, deps.ref_name, n.nspname, p.proname
 FROM deps
 JOIN pg_proc p ON deps.classid = 'pg_proc'::regclass AND p.oid = deps.objid
@@ -98,17 +104,19 @@ def find_external_dependents(conn: Connection[Any], live_schemas: Sequence[str])
     """Objects outside the swapped schemas that depend on objects inside them. Dependencies are
     bound by oid, so after the swap they would point at the old schemas, and dropping those
     (CASCADE) would drop them with it."""
-    return _external(conn, live_schemas, live_schemas)
+    inside = {name for live in live_schemas for name in (live, live + SHADOW_SUFFIX, live + OLD_SUFFIX)}
+    return _external(conn, live_schemas, inside)
 
 
 def find_old_schema_dependents(conn: Connection[Any], live_schemas: Sequence[str]) -> list[str]:
-    """Like `find_external_dependents`, for the ``<live>_old`` schemas about to be dropped: something
-    created a dependency on them after the check before the build."""
-    return _external(conn, [live + OLD_SUFFIX for live in live_schemas], live_schemas)
+    """Objects that depend on the ``<live>_old`` schemas about to be dropped, other than those schemas'
+    own objects: something created a dependency after the check before the build, or the schema that
+    replaced the live one still refers to the old one."""
+    old = [live + OLD_SUFFIX for live in live_schemas]
+    return _external(conn, old, set(old))
 
 
-def _external(conn: Connection[Any], referenced: Sequence[str], live_schemas: Sequence[str]) -> list[str]:
-    inside = {name for live in live_schemas for name in (live, live + SHADOW_SUFFIX, live + OLD_SUFFIX)}
+def _external(conn: Connection[Any], referenced: Sequence[str], inside: set[str]) -> list[str]:
     return sorted(
         f"{dep_schema}.{dep_name} (depends on {ref_schema}.{ref_name})"
         for ref_schema, ref_name, dep_schema, dep_name in _dependencies(conn, referenced)

@@ -21,7 +21,7 @@ from pgdevkit.swap.errors import (
     StaleReferencesError,
     SwapLockError,
 )
-from pgdevkit.swap.names import SHADOW_SUFFIX, validate_schema_names
+from pgdevkit.swap.names import OLD_SUFFIX, SHADOW_SUFFIX, validate_schema_names
 from pgdevkit.swap.object_privileges import copy_object_privileges
 from pgdevkit.swap.permissions import find_privilege_problems
 from pgdevkit.swap.plan import plan_build
@@ -69,6 +69,11 @@ def rebuild_schemas(
     static = {name: target for name, target in renames.items() if name not in schemas and name != target}
     rewrite_map = {**static, **{name: shadow_map[renames.get(name, name)] for name in schemas}}
     steps = plan_build(files, rewrite_map, transform=transform, static=static)
+    if not steps:
+        raise ValueError(
+            "no SQL files to build: rebuilding with nothing would replace the live schemas with empty ones"
+        )
+    _check_tracking_table(tracking_table, live)
     progress = BuildProgress(tracking_table)
 
     with _single_run(conn, tracking_table, live):
@@ -89,6 +94,8 @@ def rebuild_schemas(
                 copy_object_privileges(conn, name, shadow_map[name])
         if before_swap is not None:
             before_swap(conn, shadow_map)
+            if problems := find_live_references(conn, shadow_map):
+                raise StaleReferencesError(problems)
         # Something may have started to depend on the live schemas while the shadow was built.
         if dependents := find_external_dependents(conn, live):
             raise ExternalDependentsError(dependents)
@@ -103,7 +110,8 @@ def rebuild_schemas(
 def _single_run(conn: Connection[Any], tracking_table: str, live: Sequence[str]) -> Generator[None]:
     """Session advisory locks on the tracking table and on each schema: two runs sharing either
     would build into the same shadow schemas or overwrite each other's progress."""
-    keys = [_lock_key(f"table:{tracking_table}"), *(_lock_key(f"schema:{name}") for name in sorted(live))]
+    names = sorted({n for schema in live for n in (schema, schema + SHADOW_SUFFIX, schema + OLD_SUFFIX)})
+    keys = [_lock_key(f"table:{tracking_table}"), *(_lock_key(f"schema:{name}") for name in names)]
     held: list[int] = []
     try:
         for key in keys:
@@ -115,6 +123,14 @@ def _single_run(conn: Connection[Any], tracking_table: str, live: Sequence[str])
     finally:
         for key in held:
             conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
+
+
+def _check_tracking_table(tracking_table: str, live: Sequence[str]) -> None:
+    """The progress table must outlive the swap, so it cannot sit in a schema that is swapped away."""
+    schema = tracking_table.split(".")[0].strip('"') if "." in tracking_table else "public"
+    derived = {n for name in live for n in (name, name + SHADOW_SUFFIX, name + OLD_SUFFIX)}
+    if schema in derived:
+        raise ValueError(f"tracking table {tracking_table} is in a schema that is rebuilt; use another schema")
 
 
 def _lock_key(name: str) -> int:

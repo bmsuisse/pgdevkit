@@ -26,23 +26,20 @@ class BuildProgress:
             conn.execute(pg_sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(pg_sql.Identifier(self._schema)))
             conn.execute(
                 pg_sql.SQL(
-                    "CREATE TABLE IF NOT EXISTS {} (step text PRIMARY KEY, fingerprint text NOT NULL, "
+                    "CREATE TABLE IF NOT EXISTS {} (seq bigint GENERATED ALWAYS AS IDENTITY, step text PRIMARY KEY, "
+                    "fingerprint text NOT NULL, "
                     "built_at timestamptz NOT NULL DEFAULT now())"
                 ).format(self._table)
             )
 
     def resume_point(self, conn: Connection[Any], steps: Sequence[BuildStep]) -> int:
-        """How many steps are done: the unbroken run from the start whose fingerprints still
-        match. Anything else recorded (a step changed, skipped or unknown) means the shadow
-        schemas cannot be trusted, and the answer is 0: start over."""
-        rows = conn.execute(pg_sql.SQL("SELECT step, fingerprint FROM {}").format(self._table)).fetchall()
-        recorded = {str(step): str(fingerprint) for step, fingerprint in rows}
-        done = 0
-        for step in steps:
-            if recorded.get(step.name) != step.fingerprint:
-                break
-            done += 1
-        return done if done == len(recorded) else 0
+        """How many steps are done: the recorded steps, in the order they ran, must be exactly the
+        start of `steps` with equal fingerprints. Anything else (a step changed, skipped, unknown or
+        moved) means the shadow schemas cannot be trusted, and the answer is 0: start over."""
+        rows = conn.execute(pg_sql.SQL("SELECT step, fingerprint FROM {} ORDER BY seq").format(self._table)).fetchall()
+        recorded = [(str(step), str(fingerprint)) for step, fingerprint in rows]
+        planned = [(step.name, step.fingerprint) for step in steps[: len(recorded)]]
+        return len(recorded) if recorded == planned else 0
 
     def record(self, conn: Connection[Any], step: BuildStep) -> None:
         conn.execute(

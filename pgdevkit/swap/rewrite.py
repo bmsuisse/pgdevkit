@@ -305,12 +305,19 @@ class _Rewriter:
         if not isinstance(expr, exp.Create) or str(expr.args.get("kind")).upper() not in ("FUNCTION", "PROCEDURE"):
             return None
         for i, token in enumerate(tokens[:-1]):
+            if token.kind is not Kind.WORD or token.text(text).lower() != "as":
+                continue
+            following = tokens[i + 1]
+            if following.kind in (Kind.STRING, Kind.DOLLAR):
+                return following
+            # E'...' is the word E followed directly by the string.
             if (
-                token.kind is Kind.WORD
-                and token.text(text).lower() == "as"
-                and tokens[i + 1].kind in (Kind.STRING, Kind.DOLLAR)
+                i + 2 < len(tokens)
+                and following.text(text) in ("E", "e")
+                and tokens[i + 2].start == following.end
+                and tokens[i + 2].kind is Kind.STRING
             ):
-                return tokens[i + 1]
+                return tokens[i + 2]
         return None
 
     @staticmethod

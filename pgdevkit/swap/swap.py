@@ -71,21 +71,25 @@ def drop_old_schemas(
     left: list[str] = []
     for live in reversed(live_schemas):
         old = live + OLD_SUFFIX
-        dependents = [d for d in find_old_schema_dependents(conn, live_schemas) if f"(depends on {old}." in d]
-        if dependents:
-            log.warning("%s not dropped, objects outside depend on it: %s", old, "; ".join(dependents))
-            left.append(old)
-            continue
         for attempt in range(1, attempts + 1):
             try:
                 with conn.transaction():
                     conn.execute(pg_sql.SQL("SET LOCAL lock_timeout = {}").format(pg_sql.Literal(lock_timeout)))
-                    conn.execute(pg_sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(pg_sql.Identifier(old)))
+                    # Checked in the transaction that drops, so nothing can slip in between.
+                    dependents = [
+                        d for d in find_old_schema_dependents(conn, live_schemas) if f"(depends on {old}." in d
+                    ]
+                    if not dependents:
+                        conn.execute(pg_sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(pg_sql.Identifier(old)))
                 break
             except errors.LockNotAvailable:
                 time.sleep(min(attempt, 10) * 0.1)
         else:
             log.warning("%s not dropped; the next run does that", old)
+            left.append(old)
+            continue
+        if dependents:
+            log.warning("%s not dropped, objects outside depend on it: %s", old, "; ".join(dependents))
             left.append(old)
     return left
 
