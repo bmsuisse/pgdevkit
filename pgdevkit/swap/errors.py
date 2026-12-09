@@ -32,3 +32,11 @@ class StaleReferencesError(RuntimeError):
     def __init__(self, problems: list[str]) -> None:
         super().__init__("shadow schemas are not self-contained: " + "; ".join(problems))
         self.problems = problems
+
+
+class InsufficientPrivilegesError(PermissionError):
+    """The role running the rebuild cannot swap the schemas (it would fail halfway, after the build)."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("this role cannot rebuild the schemas: " + "; ".join(problems))
+        self.problems = problems

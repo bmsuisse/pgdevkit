@@ -14,9 +14,8 @@ def copy_schema_privileges(conn: Connection[Any], source: str, target: str) -> N
     """Give `target` the owner and the schema-level privileges (USAGE, CREATE) of `source`.
 
     A renamed schema keeps its own ACL, so without this the app's role would lose access
-    when the swap puts the new schema in place. Privileges on the objects inside are not
-    copied: they belong in the SQL files. Neither are ``ALTER DEFAULT PRIVILEGES IN SCHEMA``
-    settings, which belong to the schema name's old oid.
+    when the swap puts the new schema in place. The privileges on the objects inside, and the
+    default privileges, are `copy_object_privileges`.
     """
     owner = conn.execute("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = %s", (source,)).fetchone()
     if owner is None:

@@ -14,8 +14,16 @@ from psycopg import Connection
 
 from pgdevkit.swap.build import build_shadow
 from pgdevkit.swap.connection import require_autocommit
-from pgdevkit.swap.errors import ExternalDependentsError, RebuildInProgressError, StaleReferencesError, SwapLockError
+from pgdevkit.swap.errors import (
+    ExternalDependentsError,
+    InsufficientPrivilegesError,
+    RebuildInProgressError,
+    StaleReferencesError,
+    SwapLockError,
+)
 from pgdevkit.swap.names import SHADOW_SUFFIX, validate_schema_names
+from pgdevkit.swap.object_privileges import copy_object_privileges
+from pgdevkit.swap.permissions import find_privilege_problems
 from pgdevkit.swap.plan import plan_build
 from pgdevkit.swap.privileges import copy_schema_privileges
 from pgdevkit.swap.progress import DEFAULT_TRACKING_TABLE, BuildProgress
@@ -64,6 +72,8 @@ def rebuild_schemas(
     progress = BuildProgress(tracking_table)
 
     with _single_run(conn, tracking_table, live):
+        if problems := find_privilege_problems(conn, live):
+            raise InsufficientPrivilegesError(problems)
         if drop_old_schemas(conn, live, lock_timeout=lock_timeout):
             raise SwapLockError("old schemas of an earlier run are still in use; try again later")
         if dependents := find_external_dependents(conn, live):
@@ -76,6 +86,7 @@ def rebuild_schemas(
         for name in live:
             if _exists(conn, name):
                 copy_schema_privileges(conn, name, shadow_map[name])
+                copy_object_privileges(conn, name, shadow_map[name])
         if before_swap is not None:
             before_swap(conn, shadow_map)
         # Something may have started to depend on the live schemas while the shadow was built.

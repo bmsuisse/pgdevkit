@@ -6,6 +6,7 @@ the schemas are swapped by renaming. See :func:`rebuild_schemas`.
 
 from pgdevkit.swap.errors import (
     ExternalDependentsError,
+    InsufficientPrivilegesError,
     RebuildInProgressError,
     SchemaRewriteError,
     StaleReferencesError,
@@ -15,6 +16,7 @@ from pgdevkit.swap.rebuild import RebuildResult, rebuild_schemas
 
 __all__ = [
     "ExternalDependentsError",
+    "InsufficientPrivilegesError",
     "RebuildInProgressError",
     "RebuildResult",
     "SchemaRewriteError",
