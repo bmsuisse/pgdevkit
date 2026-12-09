@@ -13,7 +13,9 @@ Where sqlglot cannot help, the code stays strict instead of guessing:
 * a function body is stored as text and not rebound after the swap, so rewriting a schema
   inside it would leave it pointing at a schema that no longer exists. A body (any
   language) or ``DO`` block that names a mapped schema in its code raises
-  :class:`SchemaRewriteError`; comments inside it do not count;
+  :class:`SchemaRewriteError`; comments inside it do not count. Only schemas that are
+  swapped have that problem: a ``static`` rename (permanent, e.g. a name that differs
+  per environment) is rewritten inside bodies too;
 * a mapped schema inside a string literal is left alone and reported as a warning.
 """
 
@@ -22,7 +24,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-from collections.abc import Generator, Mapping
+from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -66,17 +68,22 @@ def _quiet_sqlglot() -> Generator[None]:
         logger.setLevel(previous)
 
 
-def rewrite_schemas(sql: str, mapping: SchemaMap, dialect: Dialect = POSTGRES) -> RewriteResult:
+def rewrite_schemas(
+    sql: str, mapping: SchemaMap, dialect: Dialect = POSTGRES, *, static: Collection[str] = ()
+) -> RewriteResult:
     """`sql` with every schema qualifier named in `mapping` replaced. Unqualified names,
-    unmapped schemas, comments and aliases are not touched."""
+    unmapped schemas, comments and aliases are not touched.
+
+    `static` lists the keys of `mapping` whose replacement is permanent (not a shadow schema
+    that is renamed away later); only those are rewritten inside function bodies."""
     if dialect.name != "postgres":
         raise ValueError(f"schema rewriting supports Postgres only, not {dialect.name}")
-    rewriter = _Rewriter(sql, mapping, dialect)
+    rewriter = _Rewriter(sql, mapping, dialect, frozenset(static))
     return RewriteResult(*rewriter.run())
 
 
 class _Rewriter:
-    def __init__(self, root: str, mapping: SchemaMap, dialect: Dialect) -> None:
+    def __init__(self, root: str, mapping: SchemaMap, dialect: Dialect, static: frozenset[str]) -> None:
         self._root = root
         self._mapping = dict(mapping)
         self._dialect = dialect
@@ -84,6 +91,13 @@ class _Rewriter:
         # A schema name followed by a dot, as it would appear qualifying something.
         self._qualifier = re.compile(rf'(?<![\w$.])"?(?:{names})"?\s*\.', re.IGNORECASE) if names else None
         self._lowered = tuple(name.lower() for name in self._mapping)
+        self._static = static
+        transient = "|".join(
+            re.escape(name) for name in sorted(self._mapping, key=len, reverse=True) if name not in static
+        )
+        self._transient_qualifier = (
+            re.compile(rf'(?<![\w$.])"?(?:{transient})"?\s*\.', re.IGNORECASE) if transient else None
+        )
         self._edits: list[_Edit] = []
         self._explained: set[tuple[int, int]] = set()  # qualifiers the parser knows are not schemas
         self._warnings: list[str] = []
@@ -231,10 +245,23 @@ class _Rewriter:
                     if token.kind in (Kind.WORD, Kind.QUOTED):
                         self._token_edit(text, token, offset)
 
-    def _token_edit(self, text: str, token: Token, offset: int) -> None:
+    def _static_body_edits(self, body: str, offset: int) -> None:
+        """Permanent renames inside a function body or DO block: ``schema.name`` outside comments and strings."""
+        if not self._static:
+            return
+        try:
+            tokens = lexer.tokenize(body)
+        except lexer.SqlLexError:
+            return
+        for token in self._qualifier_tokens(tokens):
+            self._token_edit(body, token, offset, only=self._static)
+
+    def _token_edit(self, text: str, token: Token, offset: int, only: Collection[str] | None = None) -> None:
         raw = token.text(text)
         quoted = token.kind is Kind.QUOTED
         name = raw[1:-1].replace('""', '"') if quoted else raw
+        if only is not None and (name if quoted else name.lower()) not in only:
+            return
         replacement = self._replacement(name, quoted)
         if replacement is not None:
             self._edits.append(_Edit(offset + token.start, offset + token.end, replacement))
@@ -254,11 +281,13 @@ class _Rewriter:
             line = self._line(offset + token.start)
             if token is body or is_do:
                 start, end = lexer.dollar_body(text, token) if token.kind is Kind.DOLLAR else (token.start, token.end)
-                if self._qualifier.search(self._without_comments(text[start:end])):
+                inner = text[start:end]
+                if self._transient_qualifier and self._transient_qualifier.search(self._without_comments(inner)):
                     raise SchemaRewriteError(
                         f"line {line}: a function body or DO block names a mapped schema. A body is stored as text and "
                         "would keep pointing at the shadow schema after the swap; leave the schema out of the body."
                     )
+                self._static_body_edits(inner, offset + start)
             elif self._qualifier.search(token.text(text)):
                 self._warnings.append(f"line {line}: a mapped schema is named in a string literal; left unchanged")
 

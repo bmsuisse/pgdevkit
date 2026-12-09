@@ -56,8 +56,9 @@ def rebuild_schemas(
     renames = dict(rename or {})
     live = [renames.get(name, name) for name in schemas]
     shadow_map = {name: name + SHADOW_SUFFIX for name in live}
-    rewrite_map = {**renames, **{name: shadow_map[renames.get(name, name)] for name in schemas}}
-    steps = plan_build(files, rewrite_map, transform=transform)
+    static = {name: target for name, target in renames.items() if name not in schemas and name != target}
+    rewrite_map = {**static, **{name: shadow_map[renames.get(name, name)] for name in schemas}}
+    steps = plan_build(files, rewrite_map, transform=transform, static=static)
     progress = BuildProgress(tracking_table)
 
     with _single_run(conn, tracking_table, live):
