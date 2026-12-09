@@ -408,6 +408,19 @@ To read the stats from code or a script, just `json.load` `database/_stats/_tabl
 
 ---
 
+## Rebuilding views / materialized views without blocking the app — `pgdb swap`
+
+For a schema that holds only derived objects (and is rebuilt from `.sql` files), build it aside and swap by
+renaming instead of dropping it in place:
+
+```bash
+pgdb swap build database/2_api/views --schema app_api --url postgresql://...   # --dry-run prints the SQL
+```
+
+Files stay plain SQL with real schema names. **A function body must not name a swapped schema** (it is stored
+as text, not rebound): use `LANGUAGE sql BEGIN ATOMIC ... END`. The old schema is dropped including its tables;
+the connection must be `autocommit=True`. Full rules: README, "`pgdb swap`".
+
 ## Comparing scripts to a live database
 
 ```bash
