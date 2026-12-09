@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -10,6 +11,11 @@ from pgdevkit.cli import app
 from tests.swap.conftest import Env
 
 runner = CliRunner()
+
+
+def _plain(output: str) -> str:
+    """CI forces colour, and rich then puts escape codes inside an option name."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
 
 
 def _dir_with_sql(tmp_path: Path) -> Path:
@@ -71,13 +77,13 @@ def test_several_schema_options_are_all_mapped(tmp_path: Path) -> None:
 def test_missing_url_without_dry_run_is_an_error(tmp_path: Path) -> None:
     result = runner.invoke(app, ["swap", "build", str(_dir_with_sql(tmp_path)), "--schema", "app"])
     assert result.exit_code != 0
-    assert "--url" in result.output
+    assert "--url" in _plain(result.output)
 
 
 def test_schema_option_is_required(tmp_path: Path) -> None:
     result = runner.invoke(app, ["swap", "build", str(_dir_with_sql(tmp_path)), "--dry-run"])
     assert result.exit_code == 2
-    assert "--schema" in result.output
+    assert "--schema" in _plain(result.output)
 
 
 def test_build_against_a_database_swaps_the_schema_in(env: Env, postgres_dsn: str, tmp_path: Path) -> None:
