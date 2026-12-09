@@ -392,9 +392,9 @@ Opt-in, Postgres only. For a schema that holds nothing but **derived objects** (
 materialized views, functions): materialized views cannot be `CREATE OR REPLACE`d and can take
 long to build, and dropping and rebuilding the schema in place holds an exclusive lock for the whole
 build, so every request of the app queues behind it. `pgdb swap build` builds the files into
-`<schema>_shadow` while the app keeps reading `<schema>`, then swaps them with `ALTER SCHEMA ... RENAME`
+`<schema>__shadow` while the app keeps reading `<schema>`, then swaps them with `ALTER SCHEMA ... RENAME`
 (catalog only, milliseconds) under a `lock_timeout`, retrying when a lock is held, and drops
-`<schema>_old`.
+`<schema>__old`.
 
 ```bash
 pgdb swap build path/to/views --schema app_api --url postgresql://user:pass@host:port/db
@@ -436,7 +436,7 @@ What it guarantees, and what you have to know:
 - **The runner needs the rights to swap**, checked before anything is built (`InsufficientPrivilegesError`):
   `CREATE` on the database, and membership in the roles that own each live schema and the objects in it
   (renaming and `DROP ... CASCADE` need ownership).
-- **`<schema>_shadow` and `<schema>_old` are reserved names.** A rebuild drops them; the live names, those
+- **`<schema>__shadow` and `<schema>__old` are reserved names** (double underscore, so a schema of yours is unlikely to collide). A rebuild drops them; the live names, those
   two, and the tracking table must not overlap, and the tracking table cannot live in a swapped schema.
 - The connection must be opened with `autocommit=True`; each step runs in its own `transaction()`.
 

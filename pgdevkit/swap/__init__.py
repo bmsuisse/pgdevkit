@@ -1,6 +1,6 @@
 """Zero-downtime rebuild of derived schemas (views, materialized views, functions).
 
-The files are built into ``<schema>_shadow`` while the app keeps reading ``<schema>``, then
+The files are built into ``<schema>__shadow`` while the app keeps reading ``<schema>``, then
 the schemas are swapped by renaming. See :func:`rebuild_schemas`.
 """
 

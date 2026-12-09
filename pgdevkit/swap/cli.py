@@ -60,7 +60,7 @@ def build(
     lock_timeout: str = _LOCK_TIMEOUT_OPTION,
     dry_run: bool = _DRY_RUN_OPTION,
 ) -> None:
-    """Build the files into <schema>_shadow, then swap them in for <schema>.
+    """Build the files into <schema>__shadow, then swap them in for <schema>.
 
     The live schema keeps serving until the swap, which is a rename and takes milliseconds.
     A build that fails halfway resumes at the file that failed.

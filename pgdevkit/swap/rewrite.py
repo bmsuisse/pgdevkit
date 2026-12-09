@@ -1,4 +1,4 @@
-"""Rewrite schema qualifiers in SQL text, e.g. ``crm_api.v`` -> ``crm_api_shadow.v``.
+"""Rewrite schema qualifiers in SQL text, e.g. ``crm_api.v`` -> ``crm_api__shadow.v``.
 
 The files of a derived layer are plain SQL with real schema names. To build them
 into a shadow schema, the qualifiers have to point there instead. sqlglot locates the

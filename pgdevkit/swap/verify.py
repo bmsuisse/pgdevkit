@@ -83,7 +83,7 @@ def _dependencies(conn: Connection[Any], referenced_schemas: Sequence[str]) -> l
 
 
 def find_stale_references(conn: Connection[Any], live_schemas: Sequence[str]) -> list[str]:
-    """``<live>_shadow.<function>`` for each function in a shadow schema whose body names the shadow
+    """``<live>__shadow.<function>`` for each function in a shadow schema whose body names the shadow
     schema. A body is stored as text and not rebound by the swap, so it would then point at
     a schema that no longer exists."""
     shadows = [live + SHADOW_SUFFIX for live in live_schemas]
@@ -109,7 +109,7 @@ def find_external_dependents(conn: Connection[Any], live_schemas: Sequence[str])
 
 
 def find_old_schema_dependents(conn: Connection[Any], live_schemas: Sequence[str]) -> list[str]:
-    """Objects that depend on the ``<live>_old`` schemas about to be dropped, other than those schemas'
+    """Objects that depend on the ``<live>__old`` schemas about to be dropped, other than those schemas'
     own objects: something created a dependency after the check before the build, or the schema that
     replaced the live one still refers to the old one."""
     old = [live + OLD_SUFFIX for live in live_schemas]

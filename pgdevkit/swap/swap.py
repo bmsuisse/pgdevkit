@@ -32,8 +32,8 @@ def swap_schemas(
     attempts: int = 20,
     retry_delay: float = 1.0,
 ) -> None:
-    """In one transaction: each live schema becomes ``<live>_old`` (if it exists) and
-    ``<live>_shadow`` becomes the live one.
+    """In one transaction: each live schema becomes ``<live>__old`` (if it exists) and
+    ``<live>__shadow`` becomes the live one.
 
     A request of the app may hold a lock for a while, and waiting for it would queue every
     other request behind this transaction. So it gives up after `lock_timeout`, and tries again
@@ -63,7 +63,7 @@ def swap_schemas(
 def drop_old_schemas(
     conn: Connection[Any], live_schemas: Sequence[str], *, lock_timeout: str = "3s", attempts: int = 3
 ) -> list[str]:
-    """Drop ``<live>_old`` for each live schema, last one first (`live_schemas` lists the
+    """Drop ``<live>__old`` for each live schema, last one first (`live_schemas` lists the
     schemas others depend on first). Waits for requests that still read an old schema, but
     blocks nobody: the app no longer reads it. Returns the old schemas it could not drop (still
     read, or still depended on from outside, which a CASCADE would destroy); the next run retries."""

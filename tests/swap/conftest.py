@@ -67,11 +67,11 @@ class Env:
 
     @staticmethod
     def shadow(live: str) -> str:
-        return f"{live}_shadow"
+        return f"{live}__shadow"
 
     @staticmethod
     def old(live: str) -> str:
-        return f"{live}_old"
+        return f"{live}__old"
 
     # -- connections / queries ----------------------------------------------------------------------------
     def connect(self, *, autocommit: bool = True) -> psycopg.Connection[Any]:
@@ -112,7 +112,7 @@ class Env:
                 pass
         with psycopg.connect(self.dsn, autocommit=True) as admin:
             for s in self._schemas:
-                for name in (s, f"{s}_shadow", f"{s}_old"):
+                for name in (s, f"{s}__shadow", f"{s}__old"):
                     admin.execute(lit(f"DROP SCHEMA IF EXISTS {name} CASCADE"))
             for t in self._tables:
                 admin.execute(lit(f"DROP TABLE IF EXISTS {t}"))

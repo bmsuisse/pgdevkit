@@ -12,8 +12,8 @@ def test_distinct_short_names_pass() -> None:
 
 
 def test_a_live_schema_that_is_another_ones_shadow_is_rejected() -> None:
-    with pytest.raises(ValueError, match="a_shadow"):
-        validate_schema_names(["a", "a_shadow"])
+    with pytest.raises(ValueError, match="a__shadow"):
+        validate_schema_names(["a", "a__shadow"])
 
 
 def test_the_same_schema_twice_is_rejected() -> None:
@@ -22,7 +22,7 @@ def test_the_same_schema_twice_is_rejected() -> None:
 
 
 def test_a_name_that_is_too_long_once_suffixed_is_rejected() -> None:
-    name = "x" * (MAX_IDENTIFIER_BYTES - 3)  # 60 bytes: "_old" and "_shadow" push it over the limit
+    name = "x" * (MAX_IDENTIFIER_BYTES - 3)  # 60 bytes: "__old" and "__shadow" push it over the limit
 
     with pytest.raises(ValueError, match="longer than"):
         validate_schema_names([name])

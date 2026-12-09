@@ -38,9 +38,9 @@ def test_dry_run_prints_rewritten_sql_in_name_order_without_connecting(tmp_path:
 
     assert result.exit_code == 0, result.output
     out = result.output
-    assert "app_shadow.aaa" in out
-    assert "app_shadow.bbb" in out
-    assert out.index("app_shadow.aaa") < out.index("app_shadow.bbb")
+    assert "app__shadow.aaa" in out
+    assert "app__shadow.bbb" in out
+    assert out.index("app__shadow.aaa") < out.index("app__shadow.bbb")
     assert "app.aaa" not in out
     assert "ignored" not in out
 
@@ -48,7 +48,7 @@ def test_dry_run_prints_rewritten_sql_in_name_order_without_connecting(tmp_path:
 def test_dry_run_needs_no_url(tmp_path: Path) -> None:
     result = runner.invoke(app, ["swap", "build", str(_dir_with_sql(tmp_path)), "--schema", "app", "--dry-run"])
     assert result.exit_code == 0, result.output
-    assert "app_shadow.aaa" in result.output
+    assert "app__shadow.aaa" in result.output
 
 
 def test_paths_keep_the_given_order_and_directories_expand_in_place(tmp_path: Path) -> None:
@@ -59,7 +59,7 @@ def test_paths_keep_the_given_order_and_directories_expand_in_place(tmp_path: Pa
     result = runner.invoke(app, ["swap", "build", str(z), str(d), "--schema", "app", "--dry-run"])
 
     assert result.exit_code == 0, result.output
-    positions = [result.output.index(f"app_shadow.{n}") for n in ("zzz", "aaa", "bbb")]
+    positions = [result.output.index(f"app__shadow.{n}") for n in ("zzz", "aaa", "bbb")]
     assert positions == sorted(positions)
 
 
@@ -70,8 +70,8 @@ def test_several_schema_options_are_all_mapped(tmp_path: Path) -> None:
     result = runner.invoke(app, ["swap", "build", str(f), "--schema", "a", "--schema", "b", "--dry-run"])
 
     assert result.exit_code == 0, result.output
-    assert "b_shadow.v" in result.output
-    assert "a_shadow.t" in result.output
+    assert "b__shadow.v" in result.output
+    assert "a__shadow.t" in result.output
 
 
 def test_missing_url_without_dry_run_is_an_error(tmp_path: Path) -> None:

@@ -121,7 +121,7 @@ Rules:
 ## Derived layers (views, materialized views)
 
 A schema that holds only derived objects needs no migrations: it is rebuilt from its files. `pgdb swap build`
-builds it into `<schema>_shadow` and swaps it in by renaming, so the app is never blocked (see the README,
+builds it into `<schema>__shadow` and swaps it in by renaming, so the app is never blocked (see the README,
 "`pgdb swap`"). Keep the files plain SQL with real schema names; the tool rewrites the qualifiers.
 
 ---

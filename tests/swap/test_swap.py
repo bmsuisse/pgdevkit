@@ -38,11 +38,11 @@ def test_swap_puts_new_objects_live_and_keeps_old_for_dropping(swap_mod: Callabl
 
     assert env.marker(live) == "new"
     assert not env.exists(shadow)
-    assert env.marker(f"{live}_old") == "old"
-    assert (sw.SHADOW_SUFFIX, sw.OLD_SUFFIX) == ("_shadow", "_old")
+    assert env.marker(f"{live}__old") == "old"
+    assert (sw.SHADOW_SUFFIX, sw.OLD_SUFFIX) == ("__shadow", "__old")
 
     assert sw.drop_old_schemas(env.main, [live], lock_timeout=TIMEOUT) == []
-    assert not env.exists(f"{live}_old")
+    assert not env.exists(f"{live}__old")
     assert env.marker(live) == "new"
 
 
@@ -55,7 +55,7 @@ def test_swap_works_when_live_schema_does_not_exist_yet(swap_mod: Callable[[str]
 
     assert env.marker(live) == "new"
     assert not env.exists(env.shadow(live))
-    assert not env.exists(f"{live}_old")
+    assert not env.exists(f"{live}__old")
 
 
 def test_swap_of_several_schemas_is_all_or_nothing(swap_mod: Callable[[str], Any], env: Env) -> None:
@@ -150,18 +150,18 @@ def test_swap_with_non_autocommit_connection_raises_value_error(swap_mod: Callab
 def test_drop_old_reports_what_it_could_not_drop_and_does_not_raise(swap_mod: Callable[[str], Any], env: Env) -> None:
     sw = swap_mod("swap")
     live = env.schema("d")
-    env.make_marked_schema(f"{live}_old", "old")
+    env.make_marked_schema(f"{live}__old", "old")
     reader = env.connect(autocommit=False)
-    reader.execute(lit(f"SELECT v FROM {live}_old.marker"))  # open transaction holding a lock on the old table
+    reader.execute(lit(f"SELECT v FROM {live}__old.marker"))  # open transaction holding a lock on the old table
 
     left = sw.drop_old_schemas(env.main, [live], lock_timeout=TIMEOUT, attempts=2)
 
-    assert left == [f"{live}_old"]
-    assert env.exists(f"{live}_old")
+    assert left == [f"{live}__old"]
+    assert env.exists(f"{live}__old")
 
     reader.rollback()
     assert sw.drop_old_schemas(env.main, [live], lock_timeout=TIMEOUT, attempts=2) == []
-    assert not env.exists(f"{live}_old")
+    assert not env.exists(f"{live}__old")
 
 
 def test_drop_old_without_old_schema_is_a_noop(swap_mod: Callable[[str], Any], env: Env) -> None:
