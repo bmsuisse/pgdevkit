@@ -386,6 +386,80 @@ for a real one.
 functions the CLI calls, so a project can script around them without shelling
 out. The database-touching ones take `dialect="postgres" | "mssql"`.
 
+## `pgdb swap` — rebuild derived schemas without blocking the app
+
+Opt-in, Postgres only. For a schema that holds nothing but **derived objects** (views,
+materialized views, functions): materialized views cannot be `CREATE OR REPLACE`d and can take
+long to build, and dropping and rebuilding the schema in place holds an exclusive lock for the whole
+build, so every request of the app queues behind it. `pgdb swap build` builds the files into
+`<schema>__shadow` while the app keeps reading `<schema>`, then swaps them with `ALTER SCHEMA ... RENAME`
+(catalog only, milliseconds) under a `lock_timeout`, retrying when a lock is held, and drops
+`<schema>__old`.
+
+```bash
+pgdb swap build path/to/views --schema app_api --url postgresql://user:pass@host:port/db
+pgdb swap build 01_source/ 02_api/ --schema app_source --schema app_api --url ...   # dependencies first
+pgdb swap build path/to/views --schema app_api --dry-run        # print the SQL as it would be built
+```
+
+A directory contributes its `*.sql` files sorted by name; paths are built in the order given.
+
+**The files stay plain SQL with real schema names** (`create view app_api.v as select ... from app_api.mv`).
+The tool rewrites schema qualifiers with sqlglot and splices the new names into the original text by
+source position, so formatting, comments and Postgres-specific syntax are untouched. It covers tables,
+views, functions, types, columns, `CREATE INDEX ON`, `COMMENT ON`, `GRANT/ALTER/CREATE SCHEMA`, and
+`SET search_path`. Statements sqlglot does not model (`REFRESH ...`, `NULLS NOT DISTINCT`) are rewritten
+lexically, with a warning.
+
+What it guarantees, and what you have to know:
+
+- **The old schema is dropped, tables included.** Only use it for schemas whose content is rebuilt from the
+  files. Anything outside the swapped schemas that depends on objects in them (a view in another schema, a
+  column default) aborts the run before anything is built (`ExternalDependentsError`), because the drop
+  would cascade into it.
+- **A function body must not name a swapped schema.** A body is stored as text and is not rebound by the
+  rename, so it would keep pointing at the shadow schema. This raises `SchemaRewriteError`; comments inside
+  a body do not count. Write the function with a SQL-standard body instead (`LANGUAGE sql BEGIN ATOMIC ...
+  END`), which is bound by oid like a view. The same goes for `DO` blocks.
+- **Failures resume.** Each file runs in its own transaction and is recorded (with a fingerprint of its
+  content and the schema mapping) in `--tracking-table` (default `public.schema_swap_progress`). A failed
+  run continues at the file that failed; a changed file or mapping restarts the build.
+- **One run at a time** per tracking table and schemas (advisory lock, `RebuildInProgressError`).
+- **Checked on the database before swapping:** no shadow object may depend on an object of the live schema
+  (a qualifier the rewriter missed), and no function body may name the shadow schema.
+- **Access is carried over.** The schema's owner and privileges, and the grants on its tables, views,
+  sequences, columns, routines and types, are copied to the objects of the new schema that have the same
+  name, and so are the `ALTER DEFAULT PRIVILEGES IN SCHEMA` settings (per creating role). So a separate
+  permissions file (`GRANT ... ON ALL TABLES IN SCHEMA ...`) that was applied to the live schema keeps
+  working. An object that is new in the rebuild gets only what the default privileges give it: grant
+  it in its own file, or put the permissions file into the build (it is rewritten like any other).
+- **The runner needs the rights to swap**, checked before anything is built (`InsufficientPrivilegesError`):
+  `CREATE` on the database, and membership in the roles that own each live schema and the objects in it
+  (renaming and `DROP ... CASCADE` need ownership).
+- **`<schema>__shadow` and `<schema>__old` are reserved names** (double underscore, so a schema of yours is unlikely to collide). A rebuild drops them; the live names, those
+  two, and the tracking table must not overlap, and the tracking table cannot live in a swapped schema.
+- The connection must be opened with `autocommit=True`; each step runs in its own `transaction()`.
+
+As a library (`pgdevkit.swap`):
+
+```python
+import psycopg
+from pgdevkit.swap import rebuild_schemas
+
+with psycopg.connect(dsn, autocommit=True) as conn:
+    result = rebuild_schemas(
+        conn,
+        files,                              # Paths, in build order
+        ["app_source", "app_api"],          # swapped schemas as written in the files, dependencies first
+        rename={"source": "SOURCE_PRD"},  # schema names that differ per environment (static renames)
+        transform=my_preprocess,            # optional: str -> str, applied to each file first
+        before_swap=lambda conn, shadows: ...,  # {live: shadow}; e.g. ANALYZE, data sync
+    )
+    result.built, result.resumed_from, result.not_dropped
+```
+
+`not_dropped` lists old schemas a long-running request still pins; the next run drops them.
+
 ## `pgdevkit.db` — helpers for application code
 
 Install with the `db` extra: `pip install pgdevkit[db]`.
