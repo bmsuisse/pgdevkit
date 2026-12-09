@@ -11,12 +11,12 @@ from typing import Any
 
 from psycopg import Connection
 
+from pgdevkit.swap.names import OLD_SUFFIX, SHADOW_SUFFIX
 from pgdevkit.swap.rewrite import SchemaMap
-from pgdevkit.swap.swap import OLD_SUFFIX, SHADOW_SUFFIX
 
 # (referenced schema, referenced name, dependent schema, dependent name) for everything that
 # depends on a table, view, function or type in %(schemas)s: views and materialized views
-# (through their rule), functions, column defaults, constraints and triggers.
+# (through their rule), functions, tables and their columns, column defaults, constraints and triggers.
 _DEPENDENCIES = """
 WITH refs AS (
     SELECT 'pg_class'::regclass AS classid, c.oid, n.nspname AS schema, c.relname AS name
@@ -39,6 +39,11 @@ SELECT deps.ref_schema, deps.ref_name, n.nspname, c.relname
 FROM deps
 JOIN pg_rewrite r ON deps.classid = 'pg_rewrite'::regclass AND r.oid = deps.objid
 JOIN pg_class c ON c.oid = r.ev_class
+JOIN pg_namespace n ON n.oid = c.relnamespace
+UNION ALL
+SELECT deps.ref_schema, deps.ref_name, n.nspname, c.relname
+FROM deps
+JOIN pg_class c ON deps.classid = 'pg_class'::regclass AND c.oid = deps.objid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 UNION ALL
 SELECT deps.ref_schema, deps.ref_name, n.nspname, p.proname
@@ -93,22 +98,30 @@ def find_external_dependents(conn: Connection[Any], live_schemas: Sequence[str])
     """Objects outside the swapped schemas that depend on objects inside them. Dependencies are
     bound by oid, so after the swap they would point at the old schemas, and dropping those
     (CASCADE) would drop them with it."""
+    return _external(conn, live_schemas, live_schemas)
+
+
+def find_old_schema_dependents(conn: Connection[Any], live_schemas: Sequence[str]) -> list[str]:
+    """Like `find_external_dependents`, for the ``<live>_old`` schemas about to be dropped: something
+    created a dependency on them after the check before the build."""
+    return _external(conn, [live + OLD_SUFFIX for live in live_schemas], live_schemas)
+
+
+def _external(conn: Connection[Any], referenced: Sequence[str], live_schemas: Sequence[str]) -> list[str]:
     inside = {name for live in live_schemas for name in (live, live + SHADOW_SUFFIX, live + OLD_SUFFIX)}
     return sorted(
         f"{dep_schema}.{dep_name} (depends on {ref_schema}.{ref_name})"
-        for ref_schema, ref_name, dep_schema, dep_name in _dependencies(conn, live_schemas)
+        for ref_schema, ref_name, dep_schema, dep_name in _dependencies(conn, referenced)
         if dep_schema not in inside
     )
 
 
 def find_live_references(conn: Connection[Any], mapping: SchemaMap) -> list[str]:
-    """Objects in a shadow schema that depend on an object in the live schema it replaces: a
-    qualifier the rewriter did not catch. `mapping` is ``{live: shadow}``."""
-    found: list[str] = []
-    for live, shadow in mapping.items():
-        found.extend(
-            f"{dep_schema}.{dep_name} (depends on {ref_schema}.{ref_name})"
-            for ref_schema, ref_name, dep_schema, dep_name in _dependencies(conn, [live])
-            if dep_schema == shadow
-        )
-    return sorted(found)
+    """Objects in a shadow schema that depend on an object in any live schema of the swap: a qualifier
+    the rewriter did not catch. `mapping` is ``{live: shadow}``."""
+    shadows = set(mapping.values())
+    return sorted(
+        f"{dep_schema}.{dep_name} (depends on {ref_schema}.{ref_name})"
+        for ref_schema, ref_name, dep_schema, dep_name in _dependencies(conn, list(mapping))
+        if dep_schema in shadows
+    )

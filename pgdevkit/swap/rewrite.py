@@ -273,6 +273,7 @@ class _Rewriter:
         text, never rebound) raise; in any other literal, warn and leave unchanged."""
         if self._qualifier is None:
             return
+        tokens = [token for token in tokens if token.kind is not Kind.COMMENT]
         body = self._function_body(text, tokens, expr)
         is_do = bool(tokens) and tokens[0].kind is Kind.WORD and tokens[0].text(text).lower() == "do"
         for token in tokens:
@@ -280,7 +281,14 @@ class _Rewriter:
                 continue
             line = self._line(offset + token.start)
             if token is body or is_do:
-                start, end = lexer.dollar_body(text, token) if token.kind is Kind.DOLLAR else (token.start, token.end)
+                if token.kind is Kind.STRING:
+                    if self._qualifier.search(self._without_comments(text[token.start + 1 : token.end - 1])):
+                        raise SchemaRewriteError(
+                            f"line {line}: a function body or DO block in single quotes names a mapped schema; "
+                            "write it with dollar quoting ($$ ... $$) so it can be checked"
+                        )
+                    continue
+                start, end = lexer.dollar_body(text, token)
                 inner = text[start:end]
                 if self._transient_qualifier and self._transient_qualifier.search(self._without_comments(inner)):
                     raise SchemaRewriteError(

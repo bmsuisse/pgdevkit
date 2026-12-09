@@ -62,11 +62,15 @@ def _skip_block_comment(sql: str, i: int) -> int:
     raise SqlLexError("unterminated block comment")
 
 
-def _skip_quoted(sql: str, i: int, quote: str) -> int:
-    """`i` is at the opening quote; a doubled quote is an escaped quote. Returns the index after the closing one."""
+def _skip_quoted(sql: str, i: int, quote: str, *, backslash: bool = False) -> int:
+    """`i` is at the opening quote; a doubled quote is an escaped quote (and with `backslash`, as in an
+    ``E'...'`` string, so is a character after a backslash). Returns the index after the closing one."""
     n = len(sql)
     i += 1
     while i < n:
+        if backslash and sql[i] == "\\":
+            i += 2
+            continue
         if sql[i] == quote:
             if i + 1 < n and sql[i + 1] == quote:
                 i += 2
@@ -94,8 +98,8 @@ def tokenize(sql: str) -> list[Token]:
             tokens.append(Token(Kind.COMMENT, i, j))
             i = j
         elif c == "'":
-            # E'...' strings escape with a backslash too; a preceding E/e word is part of the string.
-            j = _skip_quoted(sql, i, "'")
+            escape = i > 0 and sql[i - 1] in "eE" and (i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] in "_$"))
+            j = _skip_quoted(sql, i, "'", backslash=escape)
             tokens.append(Token(Kind.STRING, i, j))
             i = j
         elif c == '"':

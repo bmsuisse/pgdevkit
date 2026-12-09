@@ -18,9 +18,9 @@ from pgdevkit.swap import (
     SwapLockError,
     rebuild_schemas,
 )
+from pgdevkit.swap.names import SHADOW_SUFFIX
 from pgdevkit.swap.plan import plan_build
 from pgdevkit.swap.progress import DEFAULT_TRACKING_TABLE
-from pgdevkit.swap.swap import SHADOW_SUFFIX
 
 swap_app = typer.Typer(name="swap", help="Rebuild derived schemas (views, materialized views) aside and swap them in")
 console = Console()

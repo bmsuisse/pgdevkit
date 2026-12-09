@@ -15,11 +15,12 @@ from psycopg import Connection
 from pgdevkit.swap.build import build_shadow
 from pgdevkit.swap.connection import require_autocommit
 from pgdevkit.swap.errors import ExternalDependentsError, RebuildInProgressError, StaleReferencesError, SwapLockError
+from pgdevkit.swap.names import SHADOW_SUFFIX, validate_schema_names
 from pgdevkit.swap.plan import plan_build
 from pgdevkit.swap.privileges import copy_schema_privileges
 from pgdevkit.swap.progress import DEFAULT_TRACKING_TABLE, BuildProgress
 from pgdevkit.swap.rewrite import SchemaMap
-from pgdevkit.swap.swap import SHADOW_SUFFIX, drop_old_schemas, swap_schemas
+from pgdevkit.swap.swap import drop_old_schemas, swap_schemas
 from pgdevkit.swap.verify import find_external_dependents, find_live_references, find_stale_references
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def rebuild_schemas(
     require_autocommit(conn)
     renames = dict(rename or {})
     live = [renames.get(name, name) for name in schemas]
+    validate_schema_names(live)
     shadow_map = {name: name + SHADOW_SUFFIX for name in live}
     static = {name: target for name, target in renames.items() if name not in schemas and name != target}
     rewrite_map = {**static, **{name: shadow_map[renames.get(name, name)] for name in schemas}}
@@ -76,6 +78,9 @@ def rebuild_schemas(
                 copy_schema_privileges(conn, name, shadow_map[name])
         if before_swap is not None:
             before_swap(conn, shadow_map)
+        # Something may have started to depend on the live schemas while the shadow was built.
+        if dependents := find_external_dependents(conn, live):
+            raise ExternalDependentsError(dependents)
 
         swap_schemas(conn, live, lock_timeout=lock_timeout)
         not_dropped = drop_old_schemas(conn, live, lock_timeout=lock_timeout)
@@ -85,17 +90,24 @@ def rebuild_schemas(
 
 @contextmanager
 def _single_run(conn: Connection[Any], tracking_table: str, live: Sequence[str]) -> Generator[None]:
-    """A session advisory lock on this tracking table and these schemas: two runs would build
-    into the same shadow schemas."""
-    digest = hashlib.sha256("\0".join([tracking_table, *sorted(live)]).encode()).digest()
-    key = int.from_bytes(digest[:8], "big", signed=True)
-    row = conn.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()
-    if row is None or not row[0]:
-        raise RebuildInProgressError(f"another rebuild of {', '.join(live)} is running")
+    """Session advisory locks on the tracking table and on each schema: two runs sharing either
+    would build into the same shadow schemas or overwrite each other's progress."""
+    keys = [_lock_key(f"table:{tracking_table}"), *(_lock_key(f"schema:{name}") for name in sorted(live))]
+    held: list[int] = []
     try:
+        for key in keys:
+            row = conn.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()
+            if row is None or not row[0]:
+                raise RebuildInProgressError(f"another rebuild using {tracking_table} or {', '.join(live)} is running")
+            held.append(key)
         yield
     finally:
-        conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
+        for key in held:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
+
+
+def _lock_key(name: str) -> int:
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
 
 
 def _exists(conn: Connection[Any], schema: str) -> bool:

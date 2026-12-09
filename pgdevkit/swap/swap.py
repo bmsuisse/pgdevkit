@@ -18,11 +18,10 @@ from psycopg import sql as pg_sql
 
 from pgdevkit.swap.connection import require_autocommit
 from pgdevkit.swap.errors import SwapLockError
+from pgdevkit.swap.names import OLD_SUFFIX, SHADOW_SUFFIX
+from pgdevkit.swap.verify import find_old_schema_dependents
 
 log = logging.getLogger(__name__)
-
-SHADOW_SUFFIX = "_shadow"
-OLD_SUFFIX = "_old"
 
 
 def swap_schemas(
@@ -66,12 +65,17 @@ def drop_old_schemas(
 ) -> list[str]:
     """Drop ``<live>_old`` for each live schema, last one first (`live_schemas` lists the
     schemas others depend on first). Waits for requests that still read an old schema, but
-    blocks nobody: the app no longer reads it. Returns the old schemas it could not drop; the
-    next run does that."""
+    blocks nobody: the app no longer reads it. Returns the old schemas it could not drop (still
+    read, or still depended on from outside, which a CASCADE would destroy); the next run retries."""
     require_autocommit(conn)
     left: list[str] = []
     for live in reversed(live_schemas):
         old = live + OLD_SUFFIX
+        dependents = [d for d in find_old_schema_dependents(conn, live_schemas) if f"(depends on {old}." in d]
+        if dependents:
+            log.warning("%s not dropped, objects outside depend on it: %s", old, "; ".join(dependents))
+            left.append(old)
+            continue
         for attempt in range(1, attempts + 1):
             try:
                 with conn.transaction():
