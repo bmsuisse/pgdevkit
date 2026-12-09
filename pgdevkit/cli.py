@@ -20,6 +20,7 @@ from pgdevkit.connection import build_conninfo, build_mssql_conninfo
 from pgdevkit.diff import DiffKind, compute_diff
 from pgdevkit.fetch_missing import SUBFOLDER, find_missing_objects, layer_folder_for, reconstruct_ddl
 from pgdevkit.parser import parse_directory
+from pgdevkit.swap.cli import swap_app
 
 app = typer.Typer(name="pgdb", help="PostgreSQL database schema tools")
 console = Console()
@@ -90,6 +91,7 @@ migrate_app = typer.Typer(
     name="migrate", help="Apply numbered, forward-only SQL migration files, tracked in a DB table"
 )
 app.add_typer(migrate_app, name="migrate")
+app.add_typer(swap_app, name="swap")
 
 
 @app.command()

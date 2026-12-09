@@ -41,7 +41,7 @@ class TrackingTableMissing(RuntimeError):
         self.tracking_table = tracking_table
 
 
-def _tracking_table_identifier(tracking_table: str) -> pg_sql.Identifier:
+def tracking_table_identifier(tracking_table: str) -> pg_sql.Identifier:
     """Parse 'schema.table' into a safely-quoted, injection-proof identifier."""
     if not re.fullmatch(rf"{_IDENTIFIER}\.{_IDENTIFIER}", tracking_table):
         raise ValueError(f"tracking_table must look like schema.table, got {tracking_table!r}")
@@ -301,7 +301,7 @@ def applied_migrations(
         from pgdevkit import migrate_mssql
 
         return migrate_mssql.applied_migrations(conninfo, tracking_table)
-    table = _tracking_table_identifier(tracking_table)
+    table = tracking_table_identifier(tracking_table)
     with psycopg.connect(conninfo) as con:
         try:
             rows = con.execute(
@@ -343,7 +343,7 @@ def record_applied(conninfo: str, tracking_table: str, filename: str, dialect: s
         from pgdevkit import migrate_mssql
 
         return migrate_mssql.record_applied(conninfo, tracking_table, filename)
-    table = _tracking_table_identifier(tracking_table)
+    table = tracking_table_identifier(tracking_table)
     with psycopg.connect(conninfo) as con:
         try:
             con.execute(
