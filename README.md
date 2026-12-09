@@ -451,7 +451,7 @@ with psycopg.connect(dsn, autocommit=True) as conn:
         conn,
         files,                              # Paths, in build order
         ["app_source", "app_api"],          # swapped schemas as written in the files, dependencies first
-        rename={"onetrade": "ONETRADE_PRD"},  # schema names that differ per environment (static renames)
+        rename={"source": "SOURCE_PRD"},  # schema names that differ per environment (static renames)
         transform=my_preprocess,            # optional: str -> str, applied to each file first
         before_swap=lambda conn, shadows: ...,  # {live: shadow}; e.g. ANALYZE, data sync
     )
