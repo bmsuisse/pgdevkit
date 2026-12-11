@@ -103,7 +103,9 @@ def _check_column(col: exp.ColumnDef, path: Path) -> None:
             raise AlterError(path, f"column {col.name!r}: identity columns are not allowed")
         if isinstance(kind, exp.NotNullColumnConstraint) and not kind.args.get("allow_null"):
             not_null = True
-        if isinstance(kind, (exp.DefaultColumnConstraint, exp.ComputedColumnConstraint)):
+        if isinstance(kind, exp.DefaultColumnConstraint) and not isinstance(kind.this, exp.Null):
+            has_default = True  # DEFAULT NULL fills nothing
+        if isinstance(kind, exp.ComputedColumnConstraint):
             has_default = True
     if not_null and not has_default:
         raise AlterError(path, f"column {col.name!r} is NOT NULL without a default: existing rows could not be filled")
