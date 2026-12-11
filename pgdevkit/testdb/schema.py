@@ -199,11 +199,21 @@ def _iter_sql_files_lazy(
                 claim_relative_path(seen_relative, base_dir, path)
                 files.append(path)
 
+    # Like every other file, an alter file the area/schema filter drops is not looked at any further:
+    # only the ones that stay are parsed and validated (a broken one outside the scope is not our problem).
     alters: dict[Path, AlterFile] = {}
     for path in files:
-        if is_alter_file(path):
-            alters[path] = parse_alter_file(path, dialect=dialect)
-            check_location(alters[path])
+        if not is_alter_file(path):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if (areas or exclude_areas) and not area_allowed(parse_areas(text), only=areas, exclude=exclude_areas):
+            continue
+        if (schemas or exclude_schemas) and not schema_allowed(
+            sql_schemas(text, dialect), only=schemas, exclude=exclude_schemas
+        ):
+            continue
+        alters[path] = parse_alter_file(path, text, dialect)
+        check_location(alters[path])
     validate_alter_set(alters.values())
     filters_active = bool(areas or exclude_areas or schemas or exclude_schemas)
     declared_by_lower: dict[str, str] = {}
