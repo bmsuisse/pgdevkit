@@ -351,13 +351,15 @@ async def _insert_test_data(
 
 
 async def _apply_alter_patch(
-    alter: AlterFile,
+    alters: list[AlterFile],
     patch_file: Path,
     con: psycopg.AsyncConnection,
     complex_helper: ComplexHelper,
 ) -> None:
-    """Set the columns `alter` added from `<name>.alter.test_data.json`, by primary key of the
-    owner's rows. Update only: a row the owner does not have is an error, never an insert."""
+    """Set the columns the alter files of `patch_file` added (`<name>.alter.sql` and its env-tagged
+    siblings that apply) from `<name>.alter.test_data.json`, by primary key of the owner's rows.
+    Update only: a row the owner does not have is an error, never an insert."""
+    alter = alters[0]
     rows = await asyncio.to_thread(read_patch, patch_file)
     if not rows:
         return
@@ -379,7 +381,7 @@ async def _apply_alter_patch(
         if not pk_cols:
             raise AlterError(patch_file, f"{alter.target} has no primary key to match the rows on")
 
-        added = {c.lower() for c in alter.added_columns}
+        added = {c.lower() for a in alters for c in a.added_columns}
         keys = list(rows[0])
         missing_pk = [c for c in pk_cols if c not in keys]
         if missing_pk:
@@ -388,7 +390,7 @@ async def _apply_alter_patch(
         foreign = [c for c in set_cols if c.lower() not in added]
         if foreign:
             raise AlterError(
-                patch_file, f"can only set the columns {alter.path.name} adds ({sorted(added)}), not {foreign}"
+                patch_file, f"can only set the columns the alter file adds ({sorted(added)}), not {foreign}"
             )
         if not set_cols:
             return
@@ -448,7 +450,7 @@ async def apply_schema(
 
     complex_helper = ComplexHelper(con)
 
-    alters: list[tuple[AlterFile, Path]] = []
+    alters: dict[Path, list[AlterFile]] = {}
 
     async def _apply(file: Path, sql: str) -> None:
         table_stem = strip_env_suffix(file)
@@ -459,8 +461,9 @@ async def apply_schema(
             for statement in alter.statements:
                 await con.execute(cast(Any, statement.sql))
             patch_file = file.parent / f"{table_stem}.test_data.json"
-            if patch_file.exists() and (alter, patch_file) not in alters:
-                alters.append((alter, patch_file))
+            if patch_file.exists():
+                known = alters.setdefault(patch_file, [])
+                known[:] = [a for a in known if a.path != alter.path] + [alter]
             return
         await con.execute(cast(Any, sql))
         json_file = file.parent / f"{table_stem}.test_data.json"
@@ -507,5 +510,5 @@ async def apply_schema(
 
     # Patches go last and on every run: a base table's fixture is deleted and re-inserted when its
     # row count changes, which would leave the alter-added columns empty.
-    for alter, patch_file in alters:
-        await _apply_alter_patch(alter, patch_file, con, complex_helper)
+    for patch_file, patched in alters.items():
+        await _apply_alter_patch(patched, patch_file, con, complex_helper)
