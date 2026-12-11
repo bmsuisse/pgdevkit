@@ -141,6 +141,9 @@ def compare(
     exclude_area: list[str] = _EXCLUDE_AREA_OPTION,
     schema: list[str] = _SCHEMA_OPTION,
     exclude_schema: list[str] = _EXCLUDE_SCHEMA_OPTION,
+    env: str | None = typer.Option(
+        None, "--env", help="Only count files tagged for this environment (plus untagged ones); default: all files"
+    ),
     scripts_dirs: list[Path] = _COMPARE_SCRIPTS_DIR_ARGUMENT,
 ) -> None:
     """Compare SQL scripts to a live database and report differences."""
@@ -185,6 +188,7 @@ def compare(
                 exclude_areas=_as_set(exclude_area),
                 schemas=_as_set(schema),
                 exclude_schemas=_as_set(exclude_schema),
+                env=env,
             )
         except AlterError as e:
             err_console.print(f"[red]Error:[/red] {e}")
@@ -220,6 +224,9 @@ def compare(
 
 @app.command()
 def check(
+    env: str | None = typer.Option(
+        None, "--env", help="Only count files tagged for this environment (plus untagged ones); default: all files"
+    ),
     database_dirs: list[Path] = _CHECK_DIRS_ARGUMENT,
 ) -> None:
     """Validate database folders without a database: alter files follow their rules, no two folders
@@ -229,7 +236,7 @@ def check(
             err_console.print(f"[red]Error:[/red] {directory} is not a directory")
             raise typer.Exit(2)
     try:
-        parsed = parse_directory(database_dirs)
+        parsed = parse_directory(database_dirs, env=env)
     except AlterError as e:
         err_console.print(f"[red]Error:[/red] {e}")
         raise typer.Exit(1) from e

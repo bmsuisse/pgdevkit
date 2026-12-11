@@ -141,11 +141,11 @@ def _get_sql_deps(sql: str, dialect: Dialect = POSTGRES) -> set[str]:
     return deps
 
 
-def _as_dirs(database_dir: Path | Sequence[Path]) -> list[Path]:
-    return [database_dir] if isinstance(database_dir, Path) else list(database_dir)
+def _as_dirs(database_dir: Path | str | Sequence[Path]) -> list[Path]:
+    return [Path(database_dir)] if isinstance(database_dir, (str, os.PathLike)) else list(database_dir)
 
 
-def _iter_sql_files(
+def _iter_sql_files_lazy(
     database_dir: Path | Sequence[Path],
     dialect: Dialect = POSTGRES,
     *,
@@ -274,6 +274,33 @@ def _iter_sql_files(
     yield from permissions_files
 
 
+def _iter_sql_files(
+    database_dir: Path | Sequence[Path],
+    dialect: Dialect = POSTGRES,
+    *,
+    env: str = "local_test",
+    areas: frozenset[str] | None = None,
+    exclude_areas: frozenset[str] | None = None,
+    schemas: frozenset[str] | None = None,
+    exclude_schemas: frozenset[str] | None = None,
+) -> Iterator[tuple[Path, str]]:
+    """The files in execution order (see `_iter_sql_files_lazy`). The order is worked out completely
+    first, so a broken alter file or an unknown alter target fails before anything is executed."""
+    return iter(
+        list(
+            _iter_sql_files_lazy(
+                database_dir,
+                dialect,
+                env=env,
+                areas=areas,
+                exclude_areas=exclude_areas,
+                schemas=schemas,
+                exclude_schemas=exclude_schemas,
+            )
+        )
+    )
+
+
 async def _convert_complex_values(
     rows: list[dict[str, Any]],
     col_names: list[str],
@@ -383,34 +410,44 @@ async def _apply_alter_patch(
             raise AlterError(patch_file, f"{alter.target} has no primary key to match the rows on")
 
         added = {c.lower() for a in alters for c in a.added_columns}
-        keys = list(rows[0])
-        missing_pk = [c for c in pk_cols if c not in keys]
-        if missing_pk:
-            raise AlterError(patch_file, f"rows need the primary key of {alter.target}: missing {missing_pk}")
-        set_cols = [c for c in keys if c not in pk_cols]
-        foreign = [c for c in set_cols if c.lower() not in added]
-        if foreign:
-            raise AlterError(
-                patch_file, f"can only set the columns the alter file adds ({sorted(added)}), not {foreign}"
-            )
-        if not set_cols:
-            return
-
+        # The DDL just ran: forget the column types cached while loading the owner's fixture.
+        complex_helper.clear_cache()
         complex_types = await complex_helper.load_all_complex_types((schema, table_name))
-        await _convert_complex_values(rows, keys, complex_types, cur, con, complex_helper)
-        update = SQL("UPDATE {t} SET {sets} WHERE {where}").format(
-            t=Identifier(schema, table_name),
-            sets=SQL(", ").join(SQL("{} = %s").format(Identifier(c)) for c in set_cols),
-            where=SQL(" AND ").join(SQL("{} = %s").format(Identifier(c)) for c in pk_cols),
-        )
+
+        # Rows may set different columns: one UPDATE per distinct set of keys.
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for row in rows:
-            await cur.execute(update, [row[c] for c in set_cols] + [row[c] for c in pk_cols])
-            if cur.rowcount == 0:
-                key = {c: row[c] for c in pk_cols}
+            # A column that does not exist (e.g. from an env-tagged alter file that is not applied here) is
+            # dropped, like in the owner's fixtures; a column of the owner itself is an error.
+            keys = tuple(k for k in row if k in complex_types)
+            missing_pk = [c for c in pk_cols if c not in keys]
+            if missing_pk:
+                raise AlterError(patch_file, f"rows need the primary key of {alter.target}: missing {missing_pk}")
+            foreign = [k for k in keys if k not in pk_cols and k.lower() not in added]
+            if foreign:
                 raise AlterError(
-                    patch_file,
-                    f"{alter.target} has no row {key}: a patch only updates rows of the owner's test data",
+                    patch_file, f"can only set the columns the alter file adds ({sorted(added)}), not {foreign}"
                 )
+            groups.setdefault(keys, []).append(row)
+
+        for keys, group in groups.items():
+            set_cols = [k for k in keys if k not in pk_cols]
+            if not set_cols:
+                continue
+            await _convert_complex_values(group, list(keys), complex_types, cur, con, complex_helper)
+            update = SQL("UPDATE {t} SET {sets} WHERE {where}").format(
+                t=Identifier(schema, table_name),
+                sets=SQL(", ").join(SQL("{} = %s").format(Identifier(c)) for c in set_cols),
+                where=SQL(" AND ").join(SQL("{} = %s").format(Identifier(c)) for c in pk_cols),
+            )
+            for row in group:
+                await cur.execute(update, [row[c] for c in set_cols] + [row[c] for c in pk_cols])
+                if cur.rowcount == 0:
+                    key = {c: row[c] for c in pk_cols}
+                    raise AlterError(
+                        patch_file,
+                        f"{alter.target} has no row {key}: a patch only updates rows of the owner's test data",
+                    )
 
 
 async def apply_schema(

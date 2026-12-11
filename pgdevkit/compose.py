@@ -23,6 +23,7 @@ from pgdevkit.envtag import ALTER_MARKER, env_allowed, is_alter_file
 from pgdevkit.migrate import list_migration_files
 from pgdevkit.parser import IGNORED_DIR_NAMES
 from pgdevkit.schemas import filter_by_schema
+from pgdevkit.sql_text import strip_line_comments
 
 MIGRATION_DIR_NAMES = ("_migration_scripts", "migrations")
 _ALTER_PATCH_SUFFIX = f".{ALTER_MARKER}.test_data.json"
@@ -100,8 +101,16 @@ def _filtered(
     return result
 
 
+def _terminated(sql: str) -> str:
+    """`sql` with a final `;`, so that the next part cannot fuse into its last statement."""
+    text = sql.strip()
+    return text if strip_line_comments(text).rstrip().endswith(";") else f"{text}\n;"
+
+
 def _merge_sql(parts: Sequence[tuple[str, Path]]) -> str:
-    return "\n".join(f"-- from {label}\n{path.read_text(encoding='utf-8').strip()}\n" for label, path in parts)
+    return "\n".join(
+        f"-- from {Path(label).name}\n{_terminated(path.read_text(encoding='utf-8'))}\n" for label, path in parts
+    )
 
 
 def _merge_patches(paths: Sequence[Path]) -> str:

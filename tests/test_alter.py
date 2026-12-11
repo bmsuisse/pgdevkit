@@ -91,10 +91,21 @@ def test_duplicate_column_across_files(tmp_path: Path) -> None:
         validate_alter_set([one, two])
 
 
-def test_patch_rows_need_same_keys(tmp_path: Path) -> None:
+def test_patch_rows_may_set_different_columns(tmp_path: Path) -> None:
     patch = tmp_path / "customer.alter.test_data.json"
-    patch.write_text('[{"id": 1, "a": 2}, {"id": 2}]', encoding="utf-8")
-    with pytest.raises(AlterError, match="same keys"):
+    patch.write_text('[{"id": 1, "a": 2}, {"id": 2, "b": 3}]', encoding="utf-8")
+    assert read_patch(patch) == [{"id": 1, "a": 2}, {"id": 2, "b": 3}]
+    patch.write_text('{"id": 1}', encoding="utf-8")
+    with pytest.raises(AlterError, match="list of objects"):
         read_patch(patch)
-    patch.write_text('[{"id": 1, "a": 2}]', encoding="utf-8")
-    assert read_patch(patch) == [{"id": 1, "a": 2}]
+
+
+def test_duplicate_column_in_one_file(tmp_path: Path) -> None:
+    alter = _parse(
+        tmp_path,
+        "customer.alter.sql",
+        "ALTER TABLE dim.customer ADD COLUMN IF NOT EXISTS a int;"
+        "ALTER TABLE dim.customer ADD COLUMN IF NOT EXISTS a text;",
+    )
+    with pytest.raises(AlterError, match="the same file"):
+        validate_alter_set([alter])

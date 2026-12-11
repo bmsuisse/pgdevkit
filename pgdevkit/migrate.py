@@ -8,6 +8,7 @@ implementation lives in `.migrate_mssql` and is only imported when asked for, so
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from collections.abc import Sequence
@@ -286,7 +287,7 @@ def already_fully_applied(conninfo: str, path: Path, dialect: str | Dialect = "p
 
 
 def _as_dirs(migrations_dirs: Path | Sequence[Path]) -> list[Path]:
-    return [migrations_dirs] if isinstance(migrations_dirs, Path) else list(migrations_dirs)
+    return [Path(migrations_dirs)] if isinstance(migrations_dirs, (str, os.PathLike)) else list(migrations_dirs)
 
 
 def _merged_migration_files(migrations_dirs: Path | Sequence[Path]) -> list[Path]:
@@ -404,7 +405,7 @@ def ensure_tracking_table(conninfo: str, tracking_table: str, dialect: str | Dia
     table = tracking_table_identifier(tracking_table)
     schema_name = tracking_table.partition(".")[0]
     with psycopg.connect(conninfo) as con:
-        row = con.execute("select to_regclass(%s)", (tracking_table,)).fetchone()
+        row = con.execute(pg_sql.SQL("select to_regclass({})").format(pg_sql.Literal(table.as_string(con)))).fetchone()
         if row and row[0]:
             return False
         namespace = con.execute("select to_regnamespace(%s)", (schema_name,)).fetchone()

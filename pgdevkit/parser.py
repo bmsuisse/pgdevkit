@@ -19,7 +19,7 @@ from pgdevkit.alter import (
 )
 from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.dialect import POSTGRES, Dialect, resolve_dialect
-from pgdevkit.envtag import is_alter_file
+from pgdevkit.envtag import env_allowed, is_alter_file
 from pgdevkit.models import (
     ColumnDef,
     CompositeTypeDef,
@@ -82,19 +82,25 @@ def parse_directory(
     exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
+    env: str | None = None,
 ) -> DatabaseSchema:
     """The schema the scripts define. Several folders (base first) are one schema: alter files
     (`<name>.alter.sql`, see pgdevkit.alter) are folded into the tables and enums they extend after
     everything else is parsed. A broken alter file, a clash of two folders or an unknown alter
-    target (unless an area/schema filter is active, which may have dropped it) is an `AlterError`."""
+    target (unless an area/schema filter is active, which may have dropped it) is an `AlterError`.
+    With `env`, files tagged for another environment (see pgdevkit.envtag) are left out; without it
+    every file counts, as before."""
     resolved = resolve_dialect(dialect)
     db_schema = DatabaseSchema()
-    directories = [scripts_dir] if isinstance(scripts_dir, Path) else list(scripts_dir)
+    directories = [Path(scripts_dir)] if isinstance(scripts_dir, (str, os.PathLike)) else list(scripts_dir)
     seen_relative: dict[Path, Path] = {}
     alters: list[AlterFile] = []
     for directory in directories:
         for sql_file in sorted(_iter_sql_files(directory)):
-            claim_relative_path(seen_relative, directory, sql_file)
+            if env is not None and not env_allowed(sql_file, env):
+                continue
+            if sql_file.name not in ("all.sql", "100_permissions.sql") and not _in_migrations(sql_file, directory):
+                claim_relative_path(seen_relative, directory, sql_file)
             # Read once and reuse for the area/schema checks and parsing, rather
             # than filtering the file list up front (which would need its own read).
             content = sql_file.read_text(encoding="utf-8")
@@ -116,6 +122,11 @@ def parse_directory(
     for alter in sorted(alters, key=lambda a: not a.is_type):
         _fold_alter(alter, db_schema, resolved, filters_active=filters_active)
     return db_schema
+
+
+def _in_migrations(path: Path, directory: Path) -> bool:
+    relative = str(path.parent.relative_to(directory))
+    return "_migration_scripts" in relative or "migrations" in relative
 
 
 def _fold_alter(alter: AlterFile, db_schema: DatabaseSchema, dialect: Dialect, *, filters_active: bool) -> None:

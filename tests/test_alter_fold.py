@@ -70,3 +70,34 @@ def test_cli_check(folders: tuple[Path, Path]) -> None:
     bad = runner.invoke(app, ["check", str(folders[1])])
     assert bad.exit_code == 1
     assert "defined by the scripts" in bad.output.replace("\n", "")
+
+
+def test_two_folders_can_extend_the_same_table(folders: tuple[Path, Path], tmp_path: Path) -> None:
+    third = tmp_path / "third"
+    _write(third, "1_dim/tables/customer.alter.sql", "alter table dim.customer add column if not exists region text;")
+    parsed = parse_directory([*folders, third])
+    assert [c.name for c in parsed.tables["dim.customer"].columns] == ["id", "name", "score", "region"]
+
+
+def test_all_sql_and_permissions_files_do_not_clash(folders: tuple[Path, Path]) -> None:
+    for folder in folders:
+        _write(folder, "all.sql", "select 1;")
+        _write(folder, "100_permissions.sql", "select 1;")
+    parse_directory(list(folders))
+
+
+def test_env_filter_drops_other_environments_alter_files(folders: tuple[Path, Path]) -> None:
+    _write(
+        folders[1], "1_dim/tables/customer.alter.dev.sql", "alter table dim.customer add column if not exists x int;"
+    )
+    _write(
+        folders[1], "1_dim/tables/customer.alter.prod.sql", "alter table dim.customer add column if not exists x text;"
+    )
+    with pytest.raises(AlterError, match="already added"):
+        parse_directory(list(folders))
+    parsed = parse_directory(list(folders), env="prod")
+    assert [c.data_type for c in parsed.tables["dim.customer"].columns if c.name == "x"] == ["text"]
+
+
+def test_a_string_path_is_one_folder(folders: tuple[Path, Path]) -> None:
+    assert "dim.customer" in parse_directory(str(folders[0])).tables  # ty: ignore[invalid-argument-type]

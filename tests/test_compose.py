@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from pgdevkit.cli import app
 from pgdevkit.compose import ComposeError, compose_directories
-from pgdevkit.migrate import DuplicateMigrationError
+from pgdevkit.migrate import DuplicateMigrationError, _split_sql
 
 runner = CliRunner()
 
@@ -101,8 +101,8 @@ def test_alter_files_at_the_same_path_are_concatenated_in_folder_order(
 
     assert result.merged == [Path("tables/customer.alter.sql")]
     assert (out / "tables/customer.alter.sql").read_text(encoding="utf-8") == (
-        f"-- from {base}\ncomment on table app.customer is 'base';\n\n"
-        f"-- from {module}\nalter table app.customer add column if not exists nick text;\n"
+        f"-- from {base.name}\ncomment on table app.customer is 'base';\n\n"
+        f"-- from {module.name}\nalter table app.customer add column if not exists nick text;\n"
     )
 
 
@@ -229,3 +229,16 @@ def test_cli_compose_reports_counts_and_exit_codes(base: Path, module: Path, tmp
     _write(module, "tables/customer.sql")
     clash = runner.invoke(app, ["compose", str(base), str(module), "--out", str(tmp_path / "o2")])
     assert clash.exit_code == 2 and "exists in several folders" in " ".join(clash.output.split())
+
+
+def test_parts_without_a_final_semicolon_do_not_fuse(tmp_path: Path) -> None:
+    base, module, out = tmp_path / "base", tmp_path / "module", tmp_path / "out"
+    _write(
+        base, "tables/customer.alter.sql", "alter table app.customer add column if not exists a int -- no semicolon\n"
+    )
+    _write(module, "tables/customer.alter.sql", "alter table app.customer add column if not exists b int")
+    compose_directories([base, module], out)
+    merged = (out / "tables/customer.alter.sql").read_text(encoding="utf-8")
+    statements = [stmt for stmt in _split_sql(merged) if "alter table" in stmt]
+    assert len(statements) == 2
+    assert all(stmt.count("alter table") == 1 for stmt in statements)

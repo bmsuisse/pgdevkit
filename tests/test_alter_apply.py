@@ -119,3 +119,69 @@ async def test_env_tagged_alter_only_applies_in_its_env(clean_db: str, folders: 
         await apply_schema(con, [*folders], env="prod")
     cols = await _rows(clean_db, "select column_name from information_schema.columns where table_name = 'customer'")
     assert ("prod_only",) in cols
+
+
+async def test_patch_sets_a_jsonb_column_added_after_the_fixture_loaded(
+    clean_db: str, folders: tuple[Path, Path]
+) -> None:
+    _write(
+        folders[1], "myapp/tables/customer.alter.sql", "alter table myapp.customer add column if not exists meta jsonb;"
+    )
+    _write(folders[1], "myapp/tables/customer.alter.test_data.json", json.dumps([{"id": 1, "meta": {"a": 1}}]))
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        await apply_schema(con, [*folders])
+    assert await _rows(clean_db, "select meta::text from myapp.customer where id = 1") == [('{"a": 1}',)]
+
+
+async def test_two_folders_can_extend_the_same_table(clean_db: str, folders: tuple[Path, Path], tmp_path: Path) -> None:
+    third = tmp_path / "third"
+    _write(third, "myapp/tables/customer.alter.sql", "alter table myapp.customer add column if not exists region text;")
+    _write(third, "myapp/tables/customer.alter.test_data.json", json.dumps([{"id": 1, "region": "ch"}]))
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        await apply_schema(con, [*folders, third])
+    assert await _rows(clean_db, "select id, score, region from myapp.customer order by id") == [
+        (1, 0, "ch"),
+        (2, 7, None),
+    ]
+
+
+async def test_two_folders_adding_the_same_column_is_an_error(
+    clean_db: str, folders: tuple[Path, Path], tmp_path: Path
+) -> None:
+    third = tmp_path / "third"
+    _write(third, "myapp/tables/customer.alter.sql", "alter table myapp.customer add column if not exists score text;")
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        with pytest.raises(AlterError, match="already added"):
+            await apply_schema(con, [*folders, third])
+
+
+async def test_patch_may_name_a_column_of_an_alter_that_is_not_applied_in_this_env(
+    clean_db: str, folders: tuple[Path, Path]
+) -> None:
+    _write(
+        folders[1],
+        "myapp/tables/customer.alter.prod.sql",
+        "alter table myapp.customer add column if not exists prod_only text;",
+    )
+    _write(
+        folders[1], "myapp/tables/customer.alter.test_data.json", json.dumps([{"id": 2, "score": 7, "prod_only": "p"}])
+    )
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        await apply_schema(con, [*folders])
+    assert await _rows(clean_db, "select score from myapp.customer where id = 2") == [(7,)]
+
+
+async def test_a_broken_alter_file_fails_before_anything_is_applied(clean_db: str, folders: tuple[Path, Path]) -> None:
+    _write(folders[1], "myapp/tables/ghost.alter.sql", "alter table myapp.ghost add column if not exists a int;")
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        with pytest.raises(AlterError):
+            await apply_schema(con, [*folders])
+    assert await _rows(clean_db, "select count(*) from information_schema.schemata where schema_name = 'myapp'") == [
+        (0,)
+    ]
+
+
+async def test_a_plain_string_path_is_one_folder(clean_db: str, folders: tuple[Path, Path]) -> None:
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        await apply_schema(con, str(folders[0]))  # ty: ignore[invalid-argument-type]
+    assert await _rows(clean_db, "select count(*) from myapp.customer") == [(2,)]

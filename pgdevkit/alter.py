@@ -33,7 +33,7 @@ import sqlglot
 import sqlglot.expressions as exp
 
 from pgdevkit.dialect import POSTGRES, Dialect
-from pgdevkit.envtag import strip_alter_suffix
+from pgdevkit.envtag import is_alter_file, strip_alter_suffix
 from pgdevkit.migrate import _split_sql
 from pgdevkit.sql_text import strip_line_comments
 
@@ -217,6 +217,8 @@ def check_location(alter: AlterFile) -> None:
 def claim_relative_path(seen: dict[Path, Path], base_dir: Path, path: Path) -> None:
     """Database folders are one schema: the same relative path in two of them is a clash (a later
     folder extends an object of an earlier one with an alter file, it does not redefine it)."""
+    if is_alter_file(path):
+        return  # several folders may extend the same object; validate_alter_set checks their contents
     relative = path.relative_to(base_dir)
     if relative in seen:
         raise AlterError(
@@ -235,23 +237,19 @@ def validate_alter_set(files: Iterable[AlterFile]) -> None:
         by_target[f.target].append(f)
         for name in [*f.added_columns, *f.enum_values]:
             key = (f.target, name.lower() if not f.is_type else name)
-            if key in seen and seen[key] != f.path:
+            if key in seen:
                 what = "value" if f.is_type else "column"
-                raise AlterError(f.path, f"{what} {name!r} of {f.target} is already added by {seen[key]}")
+                by = "the same file" if seen[key] == f.path else str(seen[key])
+                raise AlterError(f.path, f"{what} {name!r} of {f.target} is already added by {by}")
             seen[key] = f.path
 
 
 def read_patch(path: Path) -> list[dict[str, Any]]:
-    """Rows of a `<name>.alter.test_data.json`: a non-empty list of objects with the same keys."""
+    """Rows of a `<name>.alter.test_data.json`: a list of objects (rows may set different columns)."""
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise AlterError(path, f"not valid JSON: {e}") from e
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise AlterError(path, "a patch is a JSON list of objects")
-    if not rows:
-        return []
-    keys = set(rows[0])
-    if any(set(r) != keys for r in rows):
-        raise AlterError(path, "every row of a patch needs the same keys")
     return rows
