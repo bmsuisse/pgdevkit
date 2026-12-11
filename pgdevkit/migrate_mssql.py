@@ -18,6 +18,7 @@ Imported lazily by `pgdevkit.migrate` so the `mssql` extra is only needed when
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -43,6 +44,12 @@ def tracking_table_parts(tracking_table: str) -> tuple[str, str]:
         raise ValueError(f"tracking_table must look like schema.table, got {tracking_table!r}")
     schema, _, table = tracking_table.partition(".")
     return schema, table
+
+
+def _ident(name: str) -> str:
+    from pgdevkit.db.mssql_sql import ident
+
+    return ident(name)
 
 
 def _tracking_ident(tracking_table: str) -> str:
@@ -165,6 +172,62 @@ def record_applied(conninfo: str, tracking_table: str, filename: str) -> bool:
             cur.close()
         con.commit()
         return True
+    finally:
+        con.close()
+
+
+def ensure_tracking_table(conninfo: str, tracking_table: str) -> bool:
+    """Create the tracking table (and its schema) if missing; True if it was created."""
+    schema, _table = tracking_table_parts(tracking_table)
+    ident = _tracking_ident(tracking_table)
+    con = connect(conninfo)
+    try:
+        if tracking_table_exists(con, tracking_table):
+            return False
+        cur = con.cursor()
+        try:
+            if _scalar(con, "select schema_id(?)", (schema,)) is None:
+                cur.execute(f"create schema {_ident(schema)}")
+            cur.execute(
+                f"create table {ident} (filename nvarchar(450) not null primary key, "
+                "applied_at datetimeoffset not null default sysdatetimeoffset(), "
+                "applied_by nvarchar(128) not null default suser_sname())"
+            )
+        finally:
+            cur.close()
+        con.commit()
+        return True
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def record_applied_many(conninfo: str, tracking_table: str, filenames: Sequence[str]) -> None:
+    """Insert every file name (idempotent per name) in one transaction; a missing
+    tracking table raises TrackingTableMissing."""
+    from pgdevkit.migrate import TrackingTableMissing
+
+    con = connect(conninfo)
+    try:
+        if not tracking_table_exists(con, tracking_table):
+            raise TrackingTableMissing(tracking_table)
+        ident = _tracking_ident(tracking_table)
+        cur = con.cursor()
+        try:
+            for name in filenames:
+                cur.execute(
+                    f"if not exists (select 1 from {ident} where filename = ?) "
+                    f"insert into {ident} (filename) values (?)",
+                    (name, name),
+                )
+        finally:
+            cur.close()
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
     finally:
         con.close()
 

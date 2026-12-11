@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +32,17 @@ _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
 
 class MigrationVerificationError(RuntimeError):
     """A CREATE TABLE statement's target doesn't exist after applying the migration."""
+
+
+class DuplicateMigrationError(ValueError):
+    """The same migration file name exists in two migration directories; the tracking
+    table is keyed by file name, so the two files would be indistinguishable."""
+
+    def __init__(self, name: str, first: Path, second: Path) -> None:
+        super().__init__(f"migration {name} exists twice: {first} and {second}")
+        self.name = name
+        self.first = first
+        self.second = second
 
 
 class TrackingTableMissing(RuntimeError):
@@ -273,8 +285,31 @@ def already_fully_applied(conninfo: str, path: Path, dialect: str | Dialect = "p
         return all(_target_exists(con, cast(tuple[str, ...], t)) for t in targets)
 
 
+def _as_dirs(migrations_dirs: Path | Sequence[Path]) -> list[Path]:
+    return [migrations_dirs] if isinstance(migrations_dirs, Path) else list(migrations_dirs)
+
+
+def _merged_migration_files(migrations_dirs: Path | Sequence[Path]) -> list[Path]:
+    by_name: dict[str, Path] = {}
+    for directory in _as_dirs(migrations_dirs):
+        for path in directory.glob("*.sql"):
+            if path.name in by_name:
+                raise DuplicateMigrationError(path.name, by_name[path.name], path)
+            by_name[path.name] = path
+    return [by_name[name] for name in sorted(by_name)]
+
+
+def find_migration_file(migrations_dirs: Path | Sequence[Path], name: str) -> Path:
+    """The migration file called `name` in whichever of the directories holds it
+    (FileNotFoundError if none does, DuplicateMigrationError if several do)."""
+    for path in _merged_migration_files(migrations_dirs):
+        if path.name == name:
+            return path
+    raise FileNotFoundError(f"no migration named {name} in " + ", ".join(str(d) for d in _as_dirs(migrations_dirs)))
+
+
 def list_migration_files(
-    migrations_dir: Path,
+    migrations_dirs: Path | Sequence[Path],
     *,
     areas: frozenset[str] | None = None,
     exclude_areas: frozenset[str] | None = None,
@@ -282,12 +317,13 @@ def list_migration_files(
     exclude_schemas: frozenset[str] | None = None,
     env: str | None = None,
 ) -> list[Path]:
-    """Migration files under migrations_dir, restricted by area (see
-    `.areas`), by schema (see `.schemas`), and by environment tag (see
-    `.envtag`) — e.g. a `2026-07-10_backfill.prod.sql` is only included when
-    `env="prod"`. `env=None` (the default) applies no environment filtering
-    at all, so every file is a candidate regardless of its tag."""
-    files = sorted(migrations_dir.glob("*.sql"))
+    """Migration files under one or several directories, ordered by file name across
+    all of them, restricted by area (see `.areas`), by schema (see `.schemas`), and by
+    environment tag (see `.envtag`) — e.g. a `2026-07-10_backfill.prod.sql` is only
+    included when `env="prod"`. `env=None` (the default) applies no environment
+    filtering at all, so every file is a candidate regardless of its tag. The same file
+    name in two directories raises `DuplicateMigrationError`, before any filtering."""
+    files = _merged_migration_files(migrations_dirs)
     files = filter_by_area(files, only=areas, exclude=exclude_areas)
     files = filter_by_schema(files, only=schemas, exclude=exclude_schemas)
     return [f for f in files if env_allowed(f, env)]
@@ -313,7 +349,7 @@ def applied_migrations(
 
 
 def pending_migrations(
-    migrations_dir: Path,
+    migrations_dirs: Path | Sequence[Path],
     conninfo: str,
     tracking_table: str,
     *,
@@ -326,7 +362,7 @@ def pending_migrations(
 ) -> list[Path]:
     applied = applied_migrations(conninfo, tracking_table, dialect)
     files = list_migration_files(
-        migrations_dir,
+        migrations_dirs,
         areas=areas,
         exclude_areas=exclude_areas,
         schemas=schemas,
@@ -355,6 +391,99 @@ def record_applied(conninfo: str, tracking_table: str, filename: str, dialect: s
         except pg_errors.UndefinedTable:
             con.rollback()
             return False
+
+
+def ensure_tracking_table(conninfo: str, tracking_table: str, dialect: str | Dialect = "postgres") -> bool:
+    """Create the tracking table (and its schema) if it does not exist yet, with the
+    columns `apply` expects. Returns True if it was created, False if it already existed
+    (an existing table is never altered)."""
+    if _is_mssql(dialect):
+        from pgdevkit import migrate_mssql
+
+        return migrate_mssql.ensure_tracking_table(conninfo, tracking_table)
+    table = tracking_table_identifier(tracking_table)
+    schema_name = tracking_table.partition(".")[0]
+    with psycopg.connect(conninfo) as con:
+        row = con.execute("select to_regclass(%s)", (tracking_table,)).fetchone()
+        if row and row[0]:
+            return False
+        namespace = con.execute("select to_regnamespace(%s)", (schema_name,)).fetchone()
+        if not (namespace and namespace[0]):
+            con.execute(pg_sql.SQL("create schema {}").format(pg_sql.Identifier(schema_name)))
+        con.execute(
+            pg_sql.SQL(
+                "create table {} (filename text primary key, applied_at timestamptz not null default now(), "
+                "applied_by text not null default current_user)"
+            ).format(table)
+        )
+        con.commit()
+        return True
+
+
+def record_applied_many(
+    conninfo: str, tracking_table: str, filenames: Sequence[str], dialect: str | Dialect = "postgres"
+) -> None:
+    """Insert every file name into the tracking table in one transaction (already
+    recorded names are skipped). Unlike `record_applied`, a missing tracking table raises."""
+    if not filenames:
+        return
+    if _is_mssql(dialect):
+        from pgdevkit import migrate_mssql
+
+        migrate_mssql.record_applied_many(conninfo, tracking_table, filenames)
+        return
+    table = tracking_table_identifier(tracking_table)
+    with psycopg.connect(conninfo) as con:
+        with con.cursor() as cur:
+            cur.executemany(
+                pg_sql.SQL("insert into {} (filename) values (%s) on conflict do nothing").format(table),
+                [(name,) for name in filenames],
+            )
+        con.commit()
+
+
+@dataclass
+class BaselineResult:
+    recorded: list[str]
+    already_recorded: list[str]
+    tracking_table_created: bool
+
+
+def baseline_migrations(
+    conninfo: str,
+    migrations_dirs: Path | Sequence[Path],
+    tracking_table: str,
+    *,
+    up_to: str | None = None,
+    areas: frozenset[str] | None = None,
+    exclude_areas: frozenset[str] | None = None,
+    schemas: frozenset[str] | None = None,
+    exclude_schemas: frozenset[str] | None = None,
+    env: str | None = None,
+    dialect: str | Dialect = "postgres",
+) -> BaselineResult:
+    """Record the selected migration files as applied WITHOUT executing them — for a
+    database that was built from the declarative folder tree and so already contains
+    their effect. Selection is the same as `pending_migrations` (area/schema/env
+    filters); with `up_to` only files whose name sorts <= `up_to` (plain string
+    comparison, so pass a full file name or a date-prefixed one) are recorded. Creates
+    the tracking table when missing; files already recorded are left untouched."""
+    files = list_migration_files(
+        migrations_dirs,
+        areas=areas,
+        exclude_areas=exclude_areas,
+        schemas=schemas,
+        exclude_schemas=exclude_schemas,
+        env=env,
+    )
+    if up_to is not None:
+        files = [f for f in files if f.name <= up_to]
+    created = ensure_tracking_table(conninfo, tracking_table, dialect)
+    applied = applied_migrations(conninfo, tracking_table, dialect)
+    already = [f.name for f in files if f.name in applied]
+    todo = [f.name for f in files if f.name not in applied]
+    record_applied_many(conninfo, tracking_table, todo, dialect)
+    return BaselineResult(recorded=todo, already_recorded=already, tracking_table_created=created)
 
 
 def created_table_names(sql: str, dialect: str | Dialect = "postgres") -> list[str]:
