@@ -86,3 +86,20 @@ def test_extra_db_suffixes_must_be_a_list(tmp_path: Path) -> None:
     )
     with pytest.raises(TypeError, match="extra_db_suffixes"):
         load_config(tmp_path)
+
+
+def test_database_dirs_lists_the_folders_base_first(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pgdevkit]\nname = "app"\ndatabase_dirs = ["core/database", "apps/bms/database"]\n', encoding="utf-8"
+    )
+    config = load_config(tmp_path)
+    assert config.database_dirs == ("core/database", "apps/bms/database")
+    assert config.database_dir == "core/database"
+
+
+def test_database_dir_and_database_dirs_together_are_an_error(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pgdevkit]\nname = "app"\ndatabase_dir = "a"\ndatabase_dirs = ["a"]\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="either"):
+        load_config(tmp_path)

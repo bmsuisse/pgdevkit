@@ -386,6 +386,88 @@ for a real one.
 functions the CLI calls, so a project can script around them without shelling
 out. The database-touching ones take `dialect="postgres" | "mssql"`.
 
+### Several folders: a base plus modules
+
+An app assembled from a base and modules/apps keeps one migrations folder per
+part. Pass them all: the files are merged and ordered globally by file name (so
+date-prefixed names interleave across folders), and `--area`/`--schema`/`--env`
+filters apply across all of them. The same file name in two folders is an error
+(`DuplicateMigrationError`), because the tracking table is keyed by file name.
+`--file NAME` is looked up in every folder and the default tracking table comes
+from the first folder's `pyproject.toml`.
+
+```bash
+pgdb migrate check  base/database/migrations module/database/migrations --url postgresql://user:pass@host:port/db
+pgdb migrate apply  base/database/migrations module/database/migrations --url postgresql://user:pass@host:port/db
+```
+
+In Python, `list_migration_files`, `pending_migrations` and `find_migration_file`
+take one `Path` or a sequence of them.
+
+### `pgdb migrate baseline`
+
+A fresh database built from the declarative folder tree (`pgdb testdb`, or the
+files applied by your deployment) already contains the effect of every past
+migration. `baseline` records the selected migration files as applied **without
+executing them**, so the next `apply` runs only later migrations. It creates the
+tracking table (and its schema) if missing, skips files that are already
+recorded, and prints how many it recorded.
+
+```bash
+# record everything
+pgdb migrate baseline base/database/migrations module/database/migrations --url postgresql://...
+# record only what the declarative files already reflect (file names sorting <= the given one)
+pgdb migrate baseline base/database/migrations --url postgresql://... --up-to 2026-07-10_customer_geocode.sql
+```
+
+It takes the same `--tracking-table`, `--area`, `--exclude-area`, `--schema`,
+`--exclude-schema`, `--env`, `--dialect` and `--entra-user` options as `apply`
+(and `--yes` to skip the confirmation). `--up-to` compares file names as plain
+strings. Library: `pgdevkit.migrate.baseline_migrations(conninfo, dirs,
+tracking_table, up_to=..., dialect=...)`.
+
+## `pgdb compose`
+
+Merges several database folders (first = base) into ONE folder that `pgdb
+testdb` and `pgdb compare` can use as their single `database_dir`. Every file is
+copied to the same relative path (`IGNORED_DIR_NAMES` folders such as
+`node_modules` are skipped). The same relative path in two folders is an error,
+except for alter files (`<name>.alter.sql`, `<name>.alter.<env>.sql`) and their
+test-data patches (`<name>.alter.test_data.json`): those are concatenated in
+folder order. SQL parts are separated by a blank line and a `-- from <folder>`
+comment; patch files must each be a JSON array of objects and are joined into
+one array.
+
+```bash
+pgdb compose base/database module/database --out build/database \
+    --migrations-out build/migrations
+pgdb testdb up                      # with build/database as the project's database_dir
+pgdb migrate apply build/migrations --url postgresql://...
+```
+
+The top-level `_migration_scripts/` and `migrations/` folders of every source are
+not copied into `--out`; with `--migrations-out` their files are merged into one
+directory instead (the same file name twice is an error). `--out` (and
+`--migrations-out`) must not exist or be empty, `--force` wipes it; it may not
+overlap a source folder. `--env`, `--area`, `--exclude-area`, `--schema` and
+`--exclude-schema` select files the way they do for `pgdb testdb`, applied per
+source file before merging. Library: `pgdevkit.compose.compose_directories`.
+
+## Alter files and several database folders
+
+`[tool.pgdevkit].database_dirs` lists the database folders of a project, base first; a later folder (a
+module, a customer app) extends a table or enum of an earlier one with `<name>.alter.sql`
+(`ADD COLUMN IF NOT EXISTS` nullable/defaulted, `CREATE INDEX IF NOT EXISTS`, `ALTER TYPE ... ADD VALUE IF
+NOT EXISTS`) and gives the new columns values with `<name>.alter.test_data.json` (updates by primary key).
+`pgdb testdb`, `pgdb compare`, `pgdb migrate` and `pgdb compose` all take the folders; `pgdb check <dirs>`
+validates them without a database. Views and functions are not extensible. Full rules:
+[docs/database-layout.md](docs/database-layout.md#several-folders-and-alter-files).
+
+```bash
+pgdb check core/database modules/infomanager/database
+pgdb compare --url "$DB" core/database modules/infomanager/database
+```
+
 ## `pgdb swap` — rebuild derived schemas without blocking the app
 
 Opt-in, Postgres only. For a schema that holds nothing but **derived objects** (views,

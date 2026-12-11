@@ -12,14 +12,17 @@ name for a production-only file — grants, real user accounts — that
 environment name.
 
 `.init.sql` (one-time setup, see docs/database-layout.md) is reserved and is
-never interpreted as an environment tag.
+never interpreted as an environment tag. So is `.alter.sql`, which marks a file
+that alters an object owned by another file or folder (see pgdevkit.alter): it
+combines with an environment tag as `<name>.alter.<env>.sql`.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-_RESERVED_SQL_SUFFIXES = {"init"}
+ALTER_MARKER = "alter"
+_RESERVED_SQL_SUFFIXES = {"init", ALTER_MARKER}
 
 
 def file_env(path: Path) -> str | None:
@@ -52,3 +55,18 @@ def strip_env_suffix(path: Path) -> str:
     if tag is None:
         return path.stem
     return path.stem[: -(len(tag) + 1)]
+
+
+def is_alter_file(path: Path) -> bool:
+    """Whether `path` is a `<name>.alter.sql` / `<name>.alter.<env>.sql` file:
+    it alters an object that another file (usually in another database folder)
+    owns, instead of defining it."""
+    return path.suffix == ".sql" and strip_env_suffix(path).endswith(f".{ALTER_MARKER}")
+
+
+def strip_alter_suffix(path: Path) -> str:
+    """The logical object name of `path` with the env tag and the `.alter`
+    marker removed (`customer.alter.prod.sql` -> "customer"); for a file that is
+    not an alter file the same as `strip_env_suffix`."""
+    name = strip_env_suffix(path)
+    return name.removesuffix(f".{ALTER_MARKER}")

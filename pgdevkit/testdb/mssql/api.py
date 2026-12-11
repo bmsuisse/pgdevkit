@@ -123,11 +123,11 @@ async def _apply(
 
     conn = await asyncio.to_thread(_connect)
     try:
-        database_dir = config.root / config.database_dir
-        if not database_dir.is_dir():
+        database_dirs = [d for d in (config.root / name for name in config.database_dirs) if d.is_dir()]
+        if not database_dirs:
             return
         for file, sql in _iter_sql_files(
-            database_dir,
+            database_dirs,
             MSSQL,
             env=env,
             areas=areas,

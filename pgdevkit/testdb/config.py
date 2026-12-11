@@ -11,14 +11,22 @@ _ENGINES = ("postgres", "mssql")
 @dataclass(frozen=True)
 class ProjectConfig:
     name: str
-    database_dir: str = "database"
+    # The folders of the schema, base first; later folders add to it with `<name>.alter.sql` files
+    # (see pgdevkit.alter). `database_dir` is the one-folder spelling of the same setting.
+    database_dirs: tuple[str, ...] = ("database",)
     env_prefix: str = ""
     extensions: tuple[str, ...] = ()
     extra_db_suffixes: tuple[str, ...] = ()
     engine: str = "postgres"
     root: Path = field(default_factory=Path)
 
+    @property
+    def database_dir(self) -> str:
+        return self.database_dirs[0]
+
     def __post_init__(self) -> None:
+        if not self.database_dirs:
+            raise ValueError("[tool.pgdevkit].database_dirs must name at least one folder")
         if not self.env_prefix:
             object.__setattr__(self, "env_prefix", f"{self.name.upper()}_")
         if self.engine not in _ENGINES:
@@ -63,9 +71,15 @@ def load_config(start: Path | None = None) -> ProjectConfig:
     # this isn't meant to vary per-invocation the way a CLI flag would).
     engine = os.environ.get("PGDEVKIT_TESTDB_ENGINE") or section.get("engine", "postgres")
 
+    if "database_dirs" in section and "database_dir" in section:
+        raise ValueError(f"[tool.pgdevkit] in {pyproject}: set either database_dir or database_dirs, not both")
+    database_dirs = section.get("database_dirs", [section.get("database_dir", "database")])
+    if not isinstance(database_dirs, list) or not all(isinstance(d, str) for d in database_dirs):
+        raise TypeError(f"[tool.pgdevkit].database_dirs in {pyproject} must be a list of folders")
+
     return ProjectConfig(
         name=section.get("name") or root.name,
-        database_dir=section.get("database_dir", "database"),
+        database_dirs=tuple(database_dirs),
         env_prefix=section.get("env_prefix", ""),
         extensions=tuple(extensions),
         extra_db_suffixes=tuple(extra_db_suffixes),

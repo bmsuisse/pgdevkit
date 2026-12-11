@@ -82,6 +82,8 @@ already exist, because it is.
 |---|---|
 | `<name>.sql` | The object's live definition (`CREATE TABLE`, `CREATE OR REPLACE VIEW`, ...) |
 | `<name>.test_data.json` | Seed rows for a table — a JSON array of row objects, loaded after the table is created |
+| `<name>.alter.sql` | Adds columns / indexes to a table, or values to an enum, that another file owns, usually in another database folder (see [Several folders](#several-folders-and-alter-files)). `alter` is reserved like `init`: never an environment tag |
+| `<name>.alter.test_data.json` | Values for the columns of `<name>.alter.sql`, by primary key of the owner's rows |
 | `<name>.init.sql` | One-time setup for an object (e.g. a backfill), run once, kept separate from the reusable definition — `init` is reserved and is never treated as an environment tag |
 | `<name>.<env>.sql` | Only applied when targeting environment `<env>` (any name you like — `prod`, `staging`, ...); a file with no such suffix is untagged and always applies, regardless of environment |
 | `all.sql` | Generated concatenation of the whole tree — not hand-edited, not committed |
@@ -93,6 +95,67 @@ check`/`pgdb migrate apply` accept the same `--env`, but it's optional with no
 default: omit it and every file is a candidate regardless of its tag (today's
 behavior); pass it to restrict to files tagged for that environment plus
 untagged ones.
+
+---
+
+## Several folders and alter files
+
+A project can be built from several database folders — a base (e.g. a shared core) and one or more
+extensions (modules, per-customer apps). List them, base first, in `pyproject.toml`:
+
+```toml
+[tool.pgdevkit]
+database_dirs = ["core/database", "modules/infomanager/database", "apps/bms/database"]
+```
+
+(`database_dir = "database"` is still the one-folder spelling; set one of the two.) The folders are
+**one schema**: they use the same layer/object-type layout, a later folder may add new objects, and the
+same relative path in two folders is an error (alter files are the exception: several folders may
+extend the same table, as long as they do not add the same column). To extend an object it does not own, a folder adds an
+**alter file** next to where the object lives (`<layer>/tables/<name>.alter.sql`, or
+`<layer>/types/<name>.alter.sql` for an enum):
+
+```sql
+-- modules/infomanager/database/1_dim/tables/customer.alter.sql
+ALTER TABLE dim.customer ADD COLUMN IF NOT EXISTS im_segment text;
+ALTER TABLE dim.customer ADD COLUMN IF NOT EXISTS im_score integer NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS ix_customer_im_segment ON dim.customer (im_segment);
+COMMENT ON COLUMN dim.customer.im_segment IS 'Segment assigned by Infomanager';
+```
+
+```sql
+-- .../1_dim/types/visit_kind.alter.sql
+ALTER TYPE dim.visit_kind ADD VALUE IF NOT EXISTS 'infomanager_call';
+```
+
+What an alter file may contain, so that it is safe to re-apply and to run against an existing database:
+
+- `ALTER TABLE s.t ADD COLUMN IF NOT EXISTS ...`: nullable, or with a default (existing rows and code that
+  do not know the column keep working). No primary key, identity or serial columns.
+- `CREATE [UNIQUE] INDEX IF NOT EXISTS ... ON s.t (...)`, `COMMENT ON COLUMN` for a column it adds.
+- `ALTER TYPE s.e ADD VALUE IF NOT EXISTS 'v'` (appended; no `BEFORE`/`AFTER`).
+- One object per file, and the file name is the object name. Nothing else: no drop, rename or retype, no
+  `CREATE`. Two alter files must not add the same column or value.
+- **Views, functions and procedures cannot be extended**: they have exactly one owner. If an extension
+  must contribute rows to something a view unions today, build the union in application code.
+- Postgres only.
+
+`pgdb testdb` applies alter files right after the `tables` (enum alters, then table alters), before
+functions and views, one statement at a time. A `<name>.alter.<env>.sql` is applied only for that
+`--env`, like any env-tagged file (`customer.alter.sql` and `customer.alter.prod.sql` can both exist).
+An alter file whose target does not exist is an error, unless an `--area`/`--schema` filter may have
+dropped the target.
+
+**Values for the new columns** come from `<name>.alter.test_data.json`: a list of objects with the primary
+key of the owner's rows plus the new columns. It is applied last, on every run, as an `UPDATE ... WHERE
+pk = ...`, so it survives the owner's fixture being reloaded. It can only set columns the alter files add (a column that does not exist, e.g. from an
+env-tagged alter file not applied here, is ignored), rows may set different columns,
+and a row that the owner's test data does not have is an error — a patch never inserts.
+
+Other commands take the same folders: `pgdb compare [--env E] dir1 dir2 ...` folds the alter files into the objects
+before comparing; `pgdb check [--env E] dir1 dir2 ...` validates the folders without a database; `pgdb migrate
+check|apply dir1 dir2 ...` merges migration folders; `pgdb migrate baseline` records migrations as
+applied; `pgdb compose dir1 dir2 --out dir` writes the merged folder (see the README).
 
 ---
 
@@ -183,5 +246,6 @@ leading sort number.
 - [ ] Object-type folder (`tables`, `views`, ...) matches the apply-order table above — that's what governs ordering, not the layer's leading number
 - [ ] One-off changes go in `migrations/`, dated, never edited after applying
 - [ ] The live `.sql` file is updated in the same change as any migration touching that object
+- [ ] An extension folder adds columns/enum values with `<name>.alter.sql` (nullable or defaulted), never by redefining the owner's file
 - [ ] `.<env>.sql` files (e.g. `.prod.sql`) are skipped by `pgdb testdb` unless it's run with a matching `--env`
 - [ ] Every table (and non-obvious column) has a `COMMENT ON`, placed in the object's own `.sql` file

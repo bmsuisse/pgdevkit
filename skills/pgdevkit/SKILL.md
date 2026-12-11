@@ -56,6 +56,7 @@ Add to `pyproject.toml`:
 ```toml
 [tool.pgdevkit]
 database_dir = "database"       # optional, defaults to "database"
+# database_dirs = ["core/database", "modules/x/database"]  # instead: several folders, base first (see docs/database-layout.md)
 env_prefix = "MDM_"              # optional, defaults to "{name.upper()}_"
 extensions = ["vector"]          # optional, CREATE EXTENSION IF NOT EXISTS
 ```
@@ -75,7 +76,7 @@ def _testdb_env():
         os.environ[key] = value
 ```
 
-`ensure_testdb()` starts the shared `pgdevkit-postgres` container if needed (via the Docker API — works against a real Docker daemon or Podman's socket, no CLI binary required), creates a database scoped to this project+branch (so different worktrees/branches never collide), and applies every `.sql` file under `database_dir` in dependency order, seeding any `.test_data.json` sidecar files.
+`ensure_testdb()` starts the shared `pgdevkit-postgres` container if needed (via the Docker API — works against a real Docker daemon or Podman's socket, no CLI binary required), creates a database scoped to this project+branch (so different worktrees/branches never collide), and applies every `.sql` file under `database_dir` (or every folder of `database_dirs`, base first) in dependency order, seeding any `.test_data.json` sidecar files and applying `.alter.test_data.json` patches last.
 
 **`migrations/` is never applied here, on purpose.** If the test schema is missing something, that's a sign the base `tables/`/`views`/... file has drifted behind a migration that was only ever run manually against a real database — fix the base file, don't add migration-replay to `apply_schema()` (tried once, reverted: a migration can't be judged "safe to re-run" from its SQL text alone — see `docs/database-layout.md`'s Migrations section).
 
@@ -447,3 +448,7 @@ Reports drift between the `database/` `.sql` files and the actual schema — tab
 - [ ] `.<env>.sql` files (e.g. `.prod.sql`) are skipped by `pgdb testdb` unless it's run with a matching `--env`
 - [ ] Every table (and non-obvious column) has a `COMMENT ON`, placed in the object's own `.sql` file
 - [ ] Untracked DB objects backfilled via `pgdb fetch-missing`, not left undocumented
+
+## Several folders and alter files
+
+When a module or app must add columns to a table (or values to an enum) that another database folder owns, it does not edit the owner's file: it adds `<layer>/tables/<name>.alter.sql` (`ALTER TABLE s.t ADD COLUMN IF NOT EXISTS ...`, nullable or defaulted; `CREATE INDEX IF NOT EXISTS`; `ALTER TYPE s.e ADD VALUE IF NOT EXISTS 'v'`) in its own folder, and lists the folders base-first in `[tool.pgdevkit].database_dirs`. Values for the new columns go in `<name>.alter.test_data.json` (update by primary key, never an insert). Views and functions cannot be extended. Validate with `pgdb check <dirs...>`. Rules: `docs/database-layout.md` ("Several folders and alter files").

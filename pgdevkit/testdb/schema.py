@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,10 +15,19 @@ import sqlglot.expressions as exp
 from psycopg.rows import dict_row
 from psycopg.sql import SQL, Identifier, Placeholder
 
+from pgdevkit.alter import (
+    AlterError,
+    AlterFile,
+    check_location,
+    claim_relative_path,
+    parse_alter_file,
+    read_patch,
+    validate_alter_set,
+)
 from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.db.complex_types import ComplexHelper
 from pgdevkit.dialect import POSTGRES, SYSTEM_SCHEMAS, Dialect
-from pgdevkit.envtag import env_allowed, strip_env_suffix
+from pgdevkit.envtag import env_allowed, is_alter_file, strip_env_suffix
 from pgdevkit.parser import IGNORED_DIR_NAMES
 from pgdevkit.schemas import schema_allowed, sql_schemas
 
@@ -42,7 +51,15 @@ _TYPE_ORDER = {
 }
 
 
-def _get_type_order(path: Path) -> int:
+# Alter files (pgdevkit.alter) apply right after the `tables` objects: first the enum types they
+# extend, then the tables, so that a table alter can use an enum value an alter file added.
+_ALTER_TYPE_ORDER = 3.4
+_ALTER_TABLE_ORDER = 3.5
+
+
+def _get_type_order(path: Path) -> float:
+    if is_alter_file(path):
+        return _ALTER_TYPE_ORDER if path.parent.name == "types" else _ALTER_TABLE_ORDER
     filename = re.sub(r"^\d+(\.\d+)?", "", strip_env_suffix(path)).removeprefix("_")
     if filename in _TYPE_ORDER:
         return _TYPE_ORDER[filename]
@@ -124,8 +141,12 @@ def _get_sql_deps(sql: str, dialect: Dialect = POSTGRES) -> set[str]:
     return deps
 
 
-def _iter_sql_files(
-    database_dir: Path,
+def _as_dirs(database_dir: Path | str | Sequence[Path]) -> list[Path]:
+    return [Path(database_dir)] if isinstance(database_dir, (str, os.PathLike)) else list(database_dir)
+
+
+def _iter_sql_files_lazy(
+    database_dir: Path | Sequence[Path],
     dialect: Dialect = POSTGRES,
     *,
     env: str = "local_test",
@@ -155,18 +176,47 @@ def _iter_sql_files(
     A file dropped by the area/schema filter is skipped entirely -- as if it
     didn't exist -- so it never delivers a dependency another (in-scope)
     file waits on; that's the same tradeoff `list_migration_files`/
-    `parse_directory` make for migrations/database code files."""
+    `parse_directory` make for migrations/database code files.
+
+    `database_dir` may be several folders (base first, see `[tool.pgdevkit].database_dirs`). They
+    are one schema: the same relative path in two of them is an error, and a later folder extends
+    objects of an earlier one only through alter files (pgdevkit.alter), which are validated up
+    front and apply right after the tables."""
     files: list[Path] = []
-    for root, dirs, dbfiles in os.walk(database_dir):
-        dirs[:] = [d for d in dirs if d not in IGNORED_DIR_NAMES]
-        if "_migration_scripts" in root or "migrations" in root:
-            continue
-        for file in dbfiles:
-            if file in ("all.sql", "100_permissions.sql"):
+    seen_relative: dict[tuple[str, ...], Path] = {}
+    for base_dir in _as_dirs(database_dir):
+        for root, dirs, dbfiles in os.walk(base_dir):
+            dirs[:] = [d for d in dirs if d not in IGNORED_DIR_NAMES]
+            relative_root = str(Path(root).relative_to(base_dir))
+            if "_migration_scripts" in relative_root or "migrations" in relative_root:
                 continue
-            path = Path(root) / file
-            if file.endswith(".sql") and env_allowed(path, env):
+            for file in dbfiles:
+                if file in ("all.sql", "100_permissions.sql"):
+                    continue
+                path = Path(root) / file
+                if not (file.endswith(".sql") and env_allowed(path, env)):
+                    continue
+                claim_relative_path(seen_relative, base_dir, path)
                 files.append(path)
+
+    # Like every other file, an alter file the area/schema filter drops is not looked at any further:
+    # only the ones that stay are parsed and validated (a broken one outside the scope is not our problem).
+    alters: dict[Path, AlterFile] = {}
+    for path in files:
+        if not is_alter_file(path):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if (areas or exclude_areas) and not area_allowed(parse_areas(text), only=areas, exclude=exclude_areas):
+            continue
+        if (schemas or exclude_schemas) and not schema_allowed(
+            sql_schemas(text, dialect), only=schemas, exclude=exclude_schemas
+        ):
+            continue
+        alters[path] = parse_alter_file(path, text, dialect)
+        check_location(alters[path])
+    validate_alter_set(alters.values())
+    filters_active = bool(areas or exclude_areas or schemas or exclude_schemas)
+    declared_by_lower: dict[str, str] = {}
 
     delivered: set[str] = set()
     delayed: list[tuple[str | None, Path, str]] = []
@@ -184,12 +234,26 @@ def _iter_sql_files(
         if _get_type_order(file) == _TYPE_ORDER["permissions"]:
             permissions_files.append((file, content))
             continue
+        if file in alters:
+            alter = alters[file]
+            owner = declared_by_lower.get(alter.target.lower())
+            if owner is None:
+                if filters_active:
+                    continue  # its target was filtered out, so it is not part of this schema
+                raise AlterError(file, f"{alter.target} is not defined by any file of the database folders")
+            deps = _get_sql_deps(content, dialect) | {owner}
+            if all(d in delivered for d in deps):
+                yield file, content
+            else:
+                delayed.append((None, file, content))
+            continue
         deps = _get_sql_deps(content, dialect)
         if file.parent.name in _SCHEMA_QUALIFIED_TYPES:
             schema = _strip_layer_prefix(file.parent.parent.name)
             full_name = f"{schema}.{_strip_layer_prefix(strip_env_suffix(file))}"
             deps.discard(full_name)  # the file's own CREATE target is not a real dependency
             all_declared.add(full_name)
+            declared_by_lower[full_name.lower()] = full_name
             if not deps or all(d in delivered for d in deps):
                 delivered.add(full_name)
                 yield file, content
@@ -218,6 +282,56 @@ def _iter_sql_files(
             raise ValueError(f"Circular or missing SQL dependencies: {[f[1] for f in delayed]}")
 
     yield from permissions_files
+
+
+def _iter_sql_files(
+    database_dir: Path | Sequence[Path],
+    dialect: Dialect = POSTGRES,
+    *,
+    env: str = "local_test",
+    areas: frozenset[str] | None = None,
+    exclude_areas: frozenset[str] | None = None,
+    schemas: frozenset[str] | None = None,
+    exclude_schemas: frozenset[str] | None = None,
+) -> Iterator[tuple[Path, str]]:
+    """The files in execution order (see `_iter_sql_files_lazy`). The order is worked out completely
+    first, so a broken alter file or an unknown alter target fails before anything is executed."""
+    return iter(
+        list(
+            _iter_sql_files_lazy(
+                database_dir,
+                dialect,
+                env=env,
+                areas=areas,
+                exclude_areas=exclude_areas,
+                schemas=schemas,
+                exclude_schemas=exclude_schemas,
+            )
+        )
+    )
+
+
+async def _convert_complex_values(
+    rows: list[dict[str, Any]],
+    col_names: list[str],
+    complex_types: dict[str, Any],
+    cur: psycopg.AsyncCursor[Any],
+    con: psycopg.AsyncConnection,
+    complex_helper: ComplexHelper,
+) -> None:
+    """Turn the JSON of composite/enum/JSONB columns into the Python objects `cur` adapts."""
+    for col in col_names:
+        # registered on this cursor only, never on the (possibly pooled) connection
+        await complex_helper.register_on(cur, complex_types.get(col))
+    for row in rows:
+        for col in col_names:
+            info = complex_types.get(col)
+            if info is not None and isinstance(row[col], (dict, list)):
+                # composite/enum/JSONB: needs conversion to the Python objects registered on `cur`
+                # above. Anything else (plain scalars, and native Postgres arrays like text[], which
+                # aren't "complex" -- psycopg already adapts a Python list to those natively) is
+                # left untouched.
+                row[col] = await complex_helper.recursive_convert(row[col], info, con)
 
 
 async def _insert_test_data(
@@ -264,19 +378,7 @@ async def _insert_test_data(
                     await copy.write_row(tuple(row[c] for c in col_names))
             return
 
-        for col in col_names:
-            # registered on this cursor only, never on the (possibly pooled) connection
-            await complex_helper.register_on(cur, complex_types.get(col))
-        for row in rows:
-            for col in col_names:
-                info = complex_types.get(col)
-                if info is not None and isinstance(row[col], (dict, list)):
-                    # composite/enum/JSONB: needs conversion to the
-                    # Python objects registered on `cur` above. Anything else (plain scalars, and native
-                    # Postgres arrays like text[], which aren't "complex" —
-                    # psycopg already adapts a Python list to those natively)
-                    # is left untouched.
-                    row[col] = await complex_helper.recursive_convert(row[col], info, con)
+        await _convert_complex_values(rows, col_names, complex_types, cur, con, complex_helper)
 
         insert_sql = SQL("INSERT INTO {t} ({cols}) VALUES ({vals})").format(
             t=Identifier(schema, table_name),
@@ -286,9 +388,81 @@ async def _insert_test_data(
         await cur.executemany(insert_sql, rows)
 
 
+async def _apply_alter_patch(
+    alters: list[AlterFile],
+    patch_file: Path,
+    con: psycopg.AsyncConnection,
+    complex_helper: ComplexHelper,
+) -> None:
+    """Set the columns the alter files of `patch_file` added (`<name>.alter.sql` and its env-tagged
+    siblings that apply) from `<name>.alter.test_data.json`, by primary key of the owner's rows.
+    Update only: a row the owner does not have is an error, never an insert."""
+    alter = alters[0]
+    rows = await asyncio.to_thread(read_patch, patch_file)
+    if not rows:
+        return
+    if alter.is_type:
+        raise AlterError(patch_file, "an enum type has no rows to patch")
+    schema, table_name = alter.target.split(".", 1)
+    async with con.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT a.attname AS name
+            FROM pg_index i
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+            WHERE i.indrelid = to_regclass(%s) AND i.indisprimary
+            ORDER BY array_position(i.indkey::int2[], a.attnum)
+            """,
+            (str(Identifier(schema, table_name).as_string(con)),),
+        )
+        pk_cols = [r["name"] for r in await cur.fetchall()]
+        if not pk_cols:
+            raise AlterError(patch_file, f"{alter.target} has no primary key to match the rows on")
+
+        added = {c.lower() for a in alters for c in a.added_columns}
+        # The DDL just ran: forget the column types cached while loading the owner's fixture.
+        complex_helper.clear_cache()
+        complex_types = await complex_helper.load_all_complex_types((schema, table_name))
+
+        # Rows may set different columns: one UPDATE per distinct set of keys.
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        for row in rows:
+            # A column that does not exist (e.g. from an env-tagged alter file that is not applied here) is
+            # dropped, like in the owner's fixtures; a column of the owner itself is an error.
+            keys = tuple(k for k in row if k in complex_types)
+            missing_pk = [c for c in pk_cols if c not in keys]
+            if missing_pk:
+                raise AlterError(patch_file, f"rows need the primary key of {alter.target}: missing {missing_pk}")
+            foreign = [k for k in keys if k not in pk_cols and k.lower() not in added]
+            if foreign:
+                raise AlterError(
+                    patch_file, f"can only set the columns the alter file adds ({sorted(added)}), not {foreign}"
+                )
+            groups.setdefault(keys, []).append(row)
+
+        for keys, group in groups.items():
+            set_cols = [k for k in keys if k not in pk_cols]
+            if not set_cols:
+                continue
+            await _convert_complex_values(group, list(keys), complex_types, cur, con, complex_helper)
+            update = SQL("UPDATE {t} SET {sets} WHERE {where}").format(
+                t=Identifier(schema, table_name),
+                sets=SQL(", ").join(SQL("{} = %s").format(Identifier(c)) for c in set_cols),
+                where=SQL(" AND ").join(SQL("{} = %s").format(Identifier(c)) for c in pk_cols),
+            )
+            for row in group:
+                await cur.execute(update, [row[c] for c in set_cols] + [row[c] for c in pk_cols])
+                if cur.rowcount == 0:
+                    key = {c: row[c] for c in pk_cols}
+                    raise AlterError(
+                        patch_file,
+                        f"{alter.target} has no row {key}: a patch only updates rows of the owner's test data",
+                    )
+
+
 async def apply_schema(
     con: psycopg.AsyncConnection,
-    database_dir: Path,
+    database_dir: Path | Sequence[Path],
     extensions: tuple[str, ...] = (),
     force_reset: bool = False,
     *,
@@ -324,9 +498,22 @@ async def apply_schema(
 
     complex_helper = ComplexHelper(con)
 
+    alters: dict[Path, list[AlterFile]] = {}
+
     async def _apply(file: Path, sql: str) -> None:
-        await con.execute(cast(Any, sql))
         table_stem = strip_env_suffix(file)
+        if is_alter_file(file):
+            # One statement at a time (autocommit): ALTER TYPE ... ADD VALUE and the statements
+            # after it must not share a transaction.
+            alter = parse_alter_file(file, sql, dialect)
+            for statement in alter.statements:
+                await con.execute(cast(Any, statement.sql))
+            patch_file = file.parent / f"{table_stem}.test_data.json"
+            if patch_file.exists():
+                known = alters.setdefault(patch_file, [])
+                known[:] = [a for a in known if a.path != alter.path] + [alter]
+            return
+        await con.execute(cast(Any, sql))
         json_file = file.parent / f"{table_stem}.test_data.json"
         if json_file.exists():
             schema_name = _strip_layer_prefix(file.parent.parent.name)
@@ -368,3 +555,8 @@ async def apply_schema(
             assert last_error is not None
             raise last_error
         failures = still_failing
+
+    # Patches go last and on every run: a base table's fixture is deleted and re-inserted when its
+    # row count changes, which would leave the alter-added columns empty.
+    for patch_file, patched in alters.items():
+        await _apply_alter_patch(patched, patch_file, con, complex_helper)

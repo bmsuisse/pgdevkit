@@ -101,7 +101,7 @@ async def _apply(
     async with await psycopg.AsyncConnection.connect(_db_dsn(db_name), autocommit=True) as con:
         await apply_schema(
             con,
-            config.root / config.database_dir,
+            [config.root / d for d in config.database_dirs],
             extensions=config.extensions,
             force_reset=force_reset,
             env=env,
