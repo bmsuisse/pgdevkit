@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pgdevkit.envtag import env_allowed, file_env, strip_env_suffix
+from pgdevkit.envtag import env_allowed, file_env, is_alter_file, strip_alter_suffix, strip_env_suffix
 
 
 class TestFileEnv:
@@ -54,3 +54,31 @@ class TestStripEnvSuffix:
 
     def test_init_file_keeps_init_in_the_stem(self) -> None:
         assert strip_env_suffix(Path("user.init.sql")) == "user.init"
+
+
+class TestAlterFiles:
+    def test_alter_is_reserved_and_never_an_env_tag(self) -> None:
+        assert file_env(Path("customer.alter.sql")) is None
+        assert env_allowed(Path("customer.alter.sql"), "prod") is True
+
+    def test_alter_combines_with_an_env_tag(self) -> None:
+        assert file_env(Path("customer.alter.prod.sql")) == "prod"
+        assert file_env(Path("customer.alter.local_test.sql")) == "local_test"
+        assert env_allowed(Path("customer.alter.prod.sql"), "staging") is False
+
+    def test_is_alter_file(self) -> None:
+        assert is_alter_file(Path("customer.alter.sql"))
+        assert is_alter_file(Path("customer.alter.prod.sql"))
+        assert not is_alter_file(Path("customer.sql"))
+        assert not is_alter_file(Path("customer.prod.sql"))
+        assert not is_alter_file(Path("alter.sql"))
+        assert not is_alter_file(Path("customer.alter.test_data.json"))
+
+    def test_strip_alter_suffix_gives_the_object_name(self) -> None:
+        assert strip_alter_suffix(Path("customer.alter.sql")) == "customer"
+        assert strip_alter_suffix(Path("customer.alter.prod.sql")) == "customer"
+        assert strip_alter_suffix(Path("customer.prod.sql")) == "customer"
+        assert strip_alter_suffix(Path("customer.sql")) == "customer"
+
+    def test_strip_env_suffix_keeps_the_marker(self) -> None:
+        assert strip_env_suffix(Path("customer.alter.prod.sql")) == "customer.alter"
