@@ -214,6 +214,19 @@ def check_location(alter: AlterFile) -> None:
         )
 
 
+def claim_relative_path(seen: dict[Path, Path], base_dir: Path, path: Path) -> None:
+    """Database folders are one schema: the same relative path in two of them is a clash (a later
+    folder extends an object of an earlier one with an alter file, it does not redefine it)."""
+    relative = path.relative_to(base_dir)
+    if relative in seen:
+        raise AlterError(
+            path,
+            f"{relative} is also defined in {seen[relative]}; a folder can only add objects "
+            "or extend one with an alter file (<name>.alter.sql)",
+        )
+    seen[relative] = path
+
+
 def validate_alter_set(files: Iterable[AlterFile]) -> None:
     """Rules across files: two alter files must not add the same column or the same enum value."""
     seen: dict[tuple[str, str], Path] = {}

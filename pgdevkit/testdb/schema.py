@@ -15,7 +15,15 @@ import sqlglot.expressions as exp
 from psycopg.rows import dict_row
 from psycopg.sql import SQL, Identifier, Placeholder
 
-from pgdevkit.alter import AlterError, AlterFile, check_location, parse_alter_file, read_patch, validate_alter_set
+from pgdevkit.alter import (
+    AlterError,
+    AlterFile,
+    check_location,
+    claim_relative_path,
+    parse_alter_file,
+    read_patch,
+    validate_alter_set,
+)
 from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.db.complex_types import ComplexHelper
 from pgdevkit.dialect import POSTGRES, SYSTEM_SCHEMAS, Dialect
@@ -188,14 +196,7 @@ def _iter_sql_files(
                 path = Path(root) / file
                 if not (file.endswith(".sql") and env_allowed(path, env)):
                     continue
-                relative = path.relative_to(base_dir)
-                if relative in seen_relative:
-                    raise AlterError(
-                        path,
-                        f"{relative} is also defined in {seen_relative[relative]}; a folder can only add objects "
-                        "or extend one with an alter file (<name>.alter.sql)",
-                    )
-                seen_relative[relative] = path
+                claim_relative_path(seen_relative, base_dir, path)
                 files.append(path)
 
     alters: dict[Path, AlterFile] = {}

@@ -3,14 +3,23 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import sqlglot
 import sqlglot.expressions as exp
 
+from pgdevkit.alter import (
+    AlterError,
+    AlterFile,
+    check_location,
+    claim_relative_path,
+    parse_alter_file,
+    validate_alter_set,
+)
 from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.dialect import POSTGRES, Dialect, resolve_dialect
+from pgdevkit.envtag import is_alter_file
 from pgdevkit.models import (
     ColumnDef,
     CompositeTypeDef,
@@ -66,7 +75,7 @@ def _iter_sql_files(scripts_dir: Path) -> Iterator[Path]:
 
 
 def parse_directory(
-    scripts_dir: Path,
+    scripts_dir: Path | Sequence[Path],
     *,
     dialect: str | Dialect = "postgres",
     areas: frozenset[str] | None = None,
@@ -74,20 +83,68 @@ def parse_directory(
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> DatabaseSchema:
+    """The schema the scripts define. Several folders (base first) are one schema: alter files
+    (`<name>.alter.sql`, see pgdevkit.alter) are folded into the tables and enums they extend after
+    everything else is parsed. A broken alter file, a clash of two folders or an unknown alter
+    target (unless an area/schema filter is active, which may have dropped it) is an `AlterError`."""
     resolved = resolve_dialect(dialect)
     db_schema = DatabaseSchema()
-    for sql_file in sorted(_iter_sql_files(scripts_dir)):
-        # Read once and reuse for the area/schema checks and parsing, rather
-        # than filtering the file list up front (which would need its own read).
-        content = sql_file.read_text(encoding="utf-8")
-        if (areas or exclude_areas) and not area_allowed(parse_areas(content), only=areas, exclude=exclude_areas):
-            continue
-        if (schemas or exclude_schemas) and not schema_allowed(
-            sql_schemas(content, resolved), only=schemas, exclude=exclude_schemas
-        ):
-            continue
-        _parse_file(sql_file, db_schema, resolved, content=content)
+    directories = [scripts_dir] if isinstance(scripts_dir, Path) else list(scripts_dir)
+    seen_relative: dict[Path, Path] = {}
+    alters: list[AlterFile] = []
+    for directory in directories:
+        for sql_file in sorted(_iter_sql_files(directory)):
+            claim_relative_path(seen_relative, directory, sql_file)
+            # Read once and reuse for the area/schema checks and parsing, rather
+            # than filtering the file list up front (which would need its own read).
+            content = sql_file.read_text(encoding="utf-8")
+            if (areas or exclude_areas) and not area_allowed(parse_areas(content), only=areas, exclude=exclude_areas):
+                continue
+            if (schemas or exclude_schemas) and not schema_allowed(
+                sql_schemas(content, resolved), only=schemas, exclude=exclude_schemas
+            ):
+                continue
+            if is_alter_file(sql_file):
+                alter = parse_alter_file(sql_file, content, resolved)
+                check_location(alter)
+                alters.append(alter)
+                continue
+            _parse_file(sql_file, db_schema, resolved, content=content)
+    validate_alter_set(alters)
+    filters_active = bool(areas or exclude_areas or schemas or exclude_schemas)
+    # enum values first, like when applying
+    for alter in sorted(alters, key=lambda a: not a.is_type):
+        _fold_alter(alter, db_schema, resolved, filters_active=filters_active)
     return db_schema
+
+
+def _fold_alter(alter: AlterFile, db_schema: DatabaseSchema, dialect: Dialect, *, filters_active: bool) -> None:
+    lowered = alter.target.lower()
+    if alter.is_type:
+        enum = next((e for e in db_schema.enums.values() if e.qualified_name.lower() == lowered), None)
+        if enum is None:
+            if filters_active:
+                return
+            raise AlterError(alter.path, f"{alter.target} is not an enum defined by the scripts")
+        for value in alter.enum_values:
+            if value not in enum.values:
+                enum.values.append(value)
+        return
+
+    table = next((t for t in db_schema.tables.values() if t.qualified_name.lower() == lowered), None)
+    if table is None:
+        if filters_active:
+            return
+        raise AlterError(alter.path, f"{alter.target} is not a table defined by the scripts")
+    for statement in alter.statements:
+        for col_node in statement.columns:
+            if any(c.name.lower() == col_node.name.lower() for c in table.columns):
+                raise AlterError(alter.path, f"column {col_node.name!r} already exists on {alter.target}")
+            col = _parse_column_def(col_node, dialect)
+            if col is not None:
+                table.columns.append(col)
+        if statement.index is not None:
+            _handle_index(statement.index, db_schema, dialect)
 
 
 def _parse_file(path: Path, db_schema: DatabaseSchema, dialect: Dialect = POSTGRES, content: str | None = None) -> None:

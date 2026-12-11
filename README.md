@@ -453,6 +453,21 @@ overlap a source folder. `--env`, `--area`, `--exclude-area`, `--schema` and
 `--exclude-schema` select files the way they do for `pgdb testdb`, applied per
 source file before merging. Library: `pgdevkit.compose.compose_directories`.
 
+## Alter files and several database folders
+
+`[tool.pgdevkit].database_dirs` lists the database folders of a project, base first; a later folder (a
+module, a customer app) extends a table or enum of an earlier one with `<name>.alter.sql`
+(`ADD COLUMN IF NOT EXISTS` nullable/defaulted, `CREATE INDEX IF NOT EXISTS`, `ALTER TYPE ... ADD VALUE IF
+NOT EXISTS`) and gives the new columns values with `<name>.alter.test_data.json` (updates by primary key).
+`pgdb testdb`, `pgdb compare`, `pgdb migrate` and `pgdb compose` all take the folders; `pgdb check <dirs>`
+validates them without a database. Views and functions are not extensible. Full rules:
+[docs/database-layout.md](docs/database-layout.md#several-folders-and-alter-files).
+
+```bash
+pgdb check core/database modules/infomanager/database
+pgdb compare --url "$DB" core/database modules/infomanager/database
+```
+
 ## `pgdb swap` — rebuild derived schemas without blocking the app
 
 Opt-in, Postgres only. For a schema that holds nothing but **derived objects** (views,

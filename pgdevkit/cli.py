@@ -16,6 +16,7 @@ from tqdm import tqdm
 
 from pgdevkit import compose as compose_lib
 from pgdevkit import migrate, migrate_mssql, stats, testdb
+from pgdevkit.alter import AlterError
 from pgdevkit.backends import get_backend
 from pgdevkit.connection import build_conninfo, build_mssql_conninfo
 from pgdevkit.diff import DiffKind, compute_diff
@@ -64,7 +65,11 @@ _MIGRATE_ENV_OPTION = typer.Option(
 )
 
 
-_COMPARE_SCRIPTS_DIR_ARGUMENT = typer.Argument(..., help="Directory containing SQL scripts")
+_COMPARE_SCRIPTS_DIR_ARGUMENT = typer.Argument(
+    ...,
+    help="Directory containing SQL scripts; give several (base folder first, then modules/apps) to compare "
+    "their combination, with the <name>.alter.sql files of the later ones folded into the base objects",
+)
 _FETCH_MISSING_SCRIPTS_DIR_ARGUMENT = typer.Argument(..., help="The database/ folder to compare against and write into")
 _FETCH_MISSING_ONLY_OPTION = typer.Option(
     [], "--only", help="Only fetch schema.name (repeatable); default is everything"
@@ -78,6 +83,9 @@ _UPDATE_STATS_TABLE_OPTION = typer.Option(
 _GET_STATS_SCRIPTS_DIR_ARGUMENT = typer.Argument(..., help="The database/ folder containing _stats/")
 _GET_STATS_TABLES_ARGUMENT = typer.Argument(None, help="schema.name of the tables (default: all)")
 _TESTDB_RUN_SQL_FILE_ARGUMENT = typer.Argument(None, help="Path to a .sql file")
+_CHECK_DIRS_ARGUMENT = typer.Argument(
+    ..., help="Database folders, base first (the same list as [tool.pgdevkit].database_dirs)"
+)
 _MIGRATIONS_DIRS_ARGUMENT = typer.Argument(
     ...,
     help="Directory of numbered .sql migration files; give several to merge the migrations of a base "
@@ -133,12 +141,13 @@ def compare(
     exclude_area: list[str] = _EXCLUDE_AREA_OPTION,
     schema: list[str] = _SCHEMA_OPTION,
     exclude_schema: list[str] = _EXCLUDE_SCHEMA_OPTION,
-    scripts_dir: Path = _COMPARE_SCRIPTS_DIR_ARGUMENT,
+    scripts_dirs: list[Path] = _COMPARE_SCRIPTS_DIR_ARGUMENT,
 ) -> None:
     """Compare SQL scripts to a live database and report differences."""
-    if not scripts_dir.is_dir():
-        err_console.print(f"[red]Error:[/red] {scripts_dir} is not a directory")
-        raise typer.Exit(2)
+    for scripts_dir in scripts_dirs:
+        if not scripts_dir.is_dir():
+            err_console.print(f"[red]Error:[/red] {scripts_dir} is not a directory")
+            raise typer.Exit(2)
     if report_extra_db and (area or exclude_area or schema or exclude_schema):
         console.print(
             "[yellow]⚠[/yellow]  --report-extra-db with --area/--exclude-area/--schema/--exclude-schema will "
@@ -168,14 +177,18 @@ def compare(
         raise typer.Exit(2) from e
 
     with console.status("Parsing SQL scripts..."):
-        scripts_schema = parse_directory(
-            scripts_dir,
-            dialect=backend.dialect,
-            areas=_as_set(area),
-            exclude_areas=_as_set(exclude_area),
-            schemas=_as_set(schema),
-            exclude_schemas=_as_set(exclude_schema),
-        )
+        try:
+            scripts_schema = parse_directory(
+                scripts_dirs,
+                dialect=backend.dialect,
+                areas=_as_set(area),
+                exclude_areas=_as_set(exclude_area),
+                schemas=_as_set(schema),
+                exclude_schemas=_as_set(exclude_schema),
+            )
+        except AlterError as e:
+            err_console.print(f"[red]Error:[/red] {e}")
+            raise typer.Exit(2) from e
 
     with console.status("Introspecting database..."):
         db_schema = backend.introspect(conninfo)
@@ -203,6 +216,27 @@ def compare(
     console.print(table)
     console.print(f"\n[bold red]{len(diffs)} difference(s) found.[/bold red]")
     raise typer.Exit(1)
+
+
+@app.command()
+def check(
+    database_dirs: list[Path] = _CHECK_DIRS_ARGUMENT,
+) -> None:
+    """Validate database folders without a database: alter files follow their rules, no two folders
+    define the same path, every alter file extends something that exists."""
+    for directory in database_dirs:
+        if not directory.is_dir():
+            err_console.print(f"[red]Error:[/red] {directory} is not a directory")
+            raise typer.Exit(2)
+    try:
+        parsed = parse_directory(database_dirs)
+    except AlterError as e:
+        err_console.print(f"[red]Error:[/red] {e}")
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]OK[/green]: {len(parsed.tables)} tables, {len(parsed.views)} views, "
+        f"{len(parsed.functions)} functions, {len(parsed.enums)} enums in {len(database_dirs)} folder(s)."
+    )
 
 
 @app.command("fetch-missing")
