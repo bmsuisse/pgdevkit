@@ -110,7 +110,8 @@ database_dirs = ["core/database", "modules/infomanager/database", "apps/bms/data
 
 (`database_dir = "database"` is still the one-folder spelling; set one of the two.) The folders are
 **one schema**: they use the same layer/object-type layout, a later folder may add new objects, and the
-same relative path in two folders is an error. To extend an object it does not own, a folder adds an
+same relative path in two folders is an error (alter files are the exception: several folders may
+extend the same table, as long as they do not add the same column). To extend an object it does not own, a folder adds an
 **alter file** next to where the object lives (`<layer>/tables/<name>.alter.sql`, or
 `<layer>/types/<name>.alter.sql` for an enum):
 
@@ -147,11 +148,12 @@ dropped the target.
 
 **Values for the new columns** come from `<name>.alter.test_data.json`: a list of objects with the primary
 key of the owner's rows plus the new columns. It is applied last, on every run, as an `UPDATE ... WHERE
-pk = ...`, so it survives the owner's fixture being reloaded. It can only set columns that alter file adds,
+pk = ...`, so it survives the owner's fixture being reloaded. It can only set columns the alter files add (a column that does not exist, e.g. from an
+env-tagged alter file not applied here, is ignored), rows may set different columns,
 and a row that the owner's test data does not have is an error — a patch never inserts.
 
-Other commands take the same folders: `pgdb compare dir1 dir2 ...` folds the alter files into the objects
-before comparing; `pgdb check dir1 dir2 ...` validates the folders without a database; `pgdb migrate
+Other commands take the same folders: `pgdb compare [--env E] dir1 dir2 ...` folds the alter files into the objects
+before comparing; `pgdb check [--env E] dir1 dir2 ...` validates the folders without a database; `pgdb migrate
 check|apply dir1 dir2 ...` merges migration folders; `pgdb migrate baseline` records migrations as
 applied; `pgdb compose dir1 dir2 --out dir` writes the merged folder (see the README).
 
