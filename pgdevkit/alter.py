@@ -216,19 +216,33 @@ def check_location(alter: AlterFile) -> None:
         )
 
 
-def claim_relative_path(seen: dict[Path, Path], base_dir: Path, path: Path) -> None:
-    """Database folders are one schema: the same relative path in two of them is a clash (a later
-    folder extends an object of an earlier one with an alter file, it does not redefine it)."""
+_OBJECT_FOLDERS = {"types", "tables", "scalar_functions", "functions", "views", "table_functions", "procedures"}
+
+
+def _object_key(path: Path, base_dir: Path) -> tuple[str, ...]:
+    """What a file defines: the same schema, object type and file name, whatever the numeric layer
+    prefix of its folder (`1_dim/tables/x.sql` and `dim/tables/x.sql` are the same object)."""
+    relative = path.relative_to(base_dir)
+    if path.parent.name in _OBJECT_FOLDERS and len(relative.parts) >= 3:
+        schema = re.sub(r"^\d+_", "", path.parent.parent.name).lower()
+        return (schema, path.parent.name, path.name)
+    return relative.parts
+
+
+def claim_relative_path(seen: dict[tuple[str, ...], Path], base_dir: Path, path: Path) -> None:
+    """Database folders are one schema: an object defined in two of them is a clash (a later
+    folder extends an object of an earlier one with an alter file, it does not redefine it).
+    Objects are told apart by schema, type folder and file name, other files by relative path."""
     if is_alter_file(path):
         return  # several folders may extend the same object; validate_alter_set checks their contents
-    relative = path.relative_to(base_dir)
-    if relative in seen:
+    key = _object_key(path, base_dir)
+    if key in seen:
         raise AlterError(
             path,
-            f"{relative} is also defined in {seen[relative]}; a folder can only add objects "
+            f"{path.relative_to(base_dir)} is also defined in {seen[key]}; a folder can only add objects "
             "or extend one with an alter file (<name>.alter.sql)",
         )
-    seen[relative] = path
+    seen[key] = path
 
 
 def validate_alter_set(files: Iterable[AlterFile]) -> None:

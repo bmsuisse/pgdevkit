@@ -194,3 +194,10 @@ async def test_a_broken_alter_file_outside_the_area_filter_is_ignored(
     async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
         await apply_schema(con, [*folders], exclude_areas=frozenset({"other"}))
     assert await _rows(clean_db, "select count(*) from myapp.customer") == [(2,)]
+
+
+async def test_same_object_under_a_different_layer_prefix_is_a_clash(clean_db: str, folders: tuple[Path, Path]) -> None:
+    _write(folders[1], "1_myapp/tables/customer.sql", "create table if not exists myapp.customer (id integer);")
+    async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
+        with pytest.raises(AlterError, match="also defined"):
+            await apply_schema(con, [*folders])

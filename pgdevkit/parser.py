@@ -93,7 +93,7 @@ def parse_directory(
     resolved = resolve_dialect(dialect)
     db_schema = DatabaseSchema()
     directories = [Path(scripts_dir)] if isinstance(scripts_dir, (str, os.PathLike)) else list(scripts_dir)
-    seen_relative: dict[Path, Path] = {}
+    seen_relative: dict[tuple[str, ...], Path] = {}
     alters: list[AlterFile] = []
     for directory in directories:
         for sql_file in sorted(_iter_sql_files(directory)):

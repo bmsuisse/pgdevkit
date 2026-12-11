@@ -183,7 +183,7 @@ def _iter_sql_files_lazy(
     objects of an earlier one only through alter files (pgdevkit.alter), which are validated up
     front and apply right after the tables."""
     files: list[Path] = []
-    seen_relative: dict[Path, Path] = {}
+    seen_relative: dict[tuple[str, ...], Path] = {}
     for base_dir in _as_dirs(database_dir):
         for root, dirs, dbfiles in os.walk(base_dir):
             dirs[:] = [d for d in dirs if d not in IGNORED_DIR_NAMES]

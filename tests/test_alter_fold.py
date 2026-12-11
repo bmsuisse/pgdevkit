@@ -101,3 +101,9 @@ def test_env_filter_drops_other_environments_alter_files(folders: tuple[Path, Pa
 
 def test_a_string_path_is_one_folder(folders: tuple[Path, Path]) -> None:
     assert "dim.customer" in parse_directory(str(folders[0])).tables  # ty: ignore[invalid-argument-type]
+
+
+def test_same_object_under_a_different_layer_prefix_is_a_clash(folders: tuple[Path, Path]) -> None:
+    _write(folders[1], "dim/tables/customer.sql", "create table dim.customer (id integer);")
+    with pytest.raises(AlterError, match="also defined"):
+        parse_directory(list(folders))
