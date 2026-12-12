@@ -45,7 +45,7 @@ name = "pgdevkit"
 [dependency-groups]
 dev = [
     "ruff>=0.17.6",
-    "ty>=0.0.100",
+    "ty>=1.2.0",
 ]
 test = [
     "fastapi>=0.165.2",
