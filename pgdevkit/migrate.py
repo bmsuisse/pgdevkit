@@ -25,6 +25,7 @@ from psycopg import sql as pg_sql
 from pgdevkit.areas import filter_by_area
 from pgdevkit.dialect import Dialect, resolve_dialect
 from pgdevkit.envtag import env_allowed
+from pgdevkit.pyproject_file import find_pyproject
 from pgdevkit.schemas import filter_by_schema
 from pgdevkit.sql_text import strip_line_comments
 
@@ -66,14 +67,6 @@ def _is_mssql(dialect: str | Dialect) -> bool:
     return resolve_dialect(dialect).name == "mssql"
 
 
-def _find_pyproject(start: Path) -> Path | None:
-    for directory in [start, *start.parents]:
-        candidate = directory / "pyproject.toml"
-        if candidate.exists():
-            return candidate
-    return None
-
-
 def default_tracking_table(start: Path | None = None, dialect: str | Dialect = "postgres") -> str:
     """The project's configured tracking table: `[tool.pgdevkit].migrations_table` in the
     nearest pyproject.toml at or above `start` (default: cwd), or "public.schema_migrations"
@@ -81,7 +74,7 @@ def default_tracking_table(start: Path | None = None, dialect: str | Dialect = "
     "dbo.schema_migrations"), so a Postgres-style `migrations_table` never leaks into it. Lets a project fix its
     tracking table once instead of passing --tracking-table on every `pgdb migrate` invocation."""
     default = f"{resolve_dialect(dialect).default_schema}.schema_migrations"
-    pyproject = _find_pyproject((start or Path.cwd()).resolve())
+    pyproject = find_pyproject((start or Path.cwd()).resolve())
     if pyproject is None:
         return default
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
