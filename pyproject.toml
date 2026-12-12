@@ -88,6 +88,7 @@ select = [
     "SIM", "C4",     # simplifiable code, needless comprehensions/casts
     "PERF", "FURB",  # needless loops, manual list/dict building
     "ASYNC",         # blocking calls inside async def
+    "FAST",          # FastAPI: Annotated deps, redundant response_model
     "RUF",
     "N",             # PEP 8 naming
     "PTH",           # pathlib instead of os.path
