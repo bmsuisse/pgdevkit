@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Protocol
 
 from pgdevkit.dialect import Dialect
 from pgdevkit.models import DatabaseSchema
@@ -21,8 +20,3 @@ class Backend(Protocol):
     dialect: Dialect
 
     def introspect(self, conninfo: str) -> DatabaseSchema: ...
-
-    def complex_helper_factory(self) -> Callable[..., Any] | None:
-        """A `ComplexHelper`-like factory for composite/enum/JSONB columns,
-        or None when the engine has no equivalent (MSSQL)."""
-        ...
