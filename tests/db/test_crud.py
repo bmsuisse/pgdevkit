@@ -379,7 +379,7 @@ async def test_pooled_connection_is_unchanged_after_pg_helpers_with_complex_help
         async def plain_read() -> tuple[int, tuple]:
             async with single.connection() as con:
                 row = await (await con.execute(plain)).fetchone()
-                return con.pgconn.backend_pid, row  # ty: ignore[invalid-return-type]
+                return con.pgconn.backend_pid, row  # ty: ignore[invalid-explicit-return]
 
         pid, before = await plain_read()
         assert before == ("active", "(a,b)")

@@ -26,3 +26,6 @@ docs/superpowers/
 
 # CodeGraph index
 /.codegraph/
+
+# Scratch tests
+test*_temp.*
