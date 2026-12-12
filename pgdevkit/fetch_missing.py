@@ -56,9 +56,9 @@ def find_missing_objects(scripts_dir: Path, conninfo: str) -> list[MissingObject
     """Tables, views, and functions that exist in the live database but
     aren't tracked as .sql files under scripts_dir.
 
-    Deliberately not area-filterable: this diffs the *full* database against
+    Deliberately not schema-filterable: this diffs the *full* database against
     scripts with report_extra_db=True, so narrowing the scripts side to one
-    area would make every object tracked only under a different area look
+    schema would make every object tracked only under a different schema look
     "missing" too — and --write would reconstruct a duplicate file for it."""
     scripts = parse_directory(scripts_dir)
     db = introspect_db(conninfo)

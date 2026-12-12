@@ -113,8 +113,6 @@ async def _apply(
     force_reset: bool,
     *,
     env: str = "local_test",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> None:
@@ -130,8 +128,6 @@ async def _apply(
             database_dirs,
             MSSQL,
             env=env,
-            areas=areas,
-            exclude_areas=exclude_areas,
             schemas=schemas,
             exclude_schemas=exclude_schemas,
         ):
@@ -169,8 +165,6 @@ def ensure_testdb(
     force_reset: bool,
     *,
     env: str = "local_test",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
     apply: Callable[[Any], None] | None = None,
@@ -188,8 +182,6 @@ def ensure_testdb(
                 db_name,
                 force_reset,
                 env=env,
-                areas=areas,
-                exclude_areas=exclude_areas,
                 schemas=schemas,
                 exclude_schemas=exclude_schemas,
             )

@@ -3,8 +3,7 @@ immediately before `.sql` names a deployment environment (e.g.
 `grants.prod.sql`, `seed.staging.sql`) is only in scope when the caller is
 targeting that same environment. A plain `<name>.sql` file (no such segment)
 is untagged/common and is always in scope, regardless of which environment is
-requested — mirroring the untagged-file rule for `-- area:` tags in
-areas.py.
+requested.
 
 This generalizes the older, hardcoded `.prod.sql` convention (still the usual
 name for a production-only file — grants, real user accounts — that

@@ -187,12 +187,12 @@ async def test_a_plain_string_path_is_one_folder(clean_db: str, folders: tuple[P
     assert await _rows(clean_db, "select count(*) from myapp.customer") == [(2,)]
 
 
-async def test_a_broken_alter_file_outside_the_area_filter_is_ignored(
+async def test_a_broken_alter_file_outside_the_schema_filter_is_ignored(
     clean_db: str, folders: tuple[Path, Path]
 ) -> None:
-    _write(folders[1], "myapp/tables/bad.alter.sql", "-- area: other\ndrop table myapp.customer;\n")
+    _write(folders[1], "myapp/tables/bad.alter.sql", "drop table other.customer;\n")
     async with await psycopg.AsyncConnection.connect(clean_db, autocommit=True) as con:
-        await apply_schema(con, [*folders], exclude_areas=frozenset({"other"}))
+        await apply_schema(con, [*folders], exclude_schemas=frozenset({"other"}))
     assert await _rows(clean_db, "select count(*) from myapp.customer") == [(2,)]
 
 

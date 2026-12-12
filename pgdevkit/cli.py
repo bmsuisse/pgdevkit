@@ -28,12 +28,23 @@ app = typer.Typer(name="pgdb", help="PostgreSQL database schema tools")
 console = Console()
 err_console = Console(stderr=True)
 
-_AREA_OPTION = typer.Option(
-    [], "--area", help="Restrict to files declaring this area (repeatable); untagged files always stay in scope"
+_AREAS_REMOVED = (
+    "area filtering ('-- area:' tags, --area, --exclude-area) was removed in pgdevkit 1.0. "
+    "Split the project into several database folders instead (one per area) and list them in "
+    "[tool.pgdevkit].database_dirs in pyproject.toml, or pass the folders you need as arguments."
 )
-_EXCLUDE_AREA_OPTION = typer.Option(
-    [], "--exclude-area", help="Skip files declaring this area (repeatable); untagged files are never excluded"
-)
+
+
+def _reject_area(value: list[str]) -> list[str]:
+    if value:
+        err_console.print(f"[red]Error:[/red] {escape(_AREAS_REMOVED)}")
+        raise typer.Exit(2)
+    return value
+
+
+# Kept only so that the removed flags fail with a pointer to the replacement instead of "no such option".
+_AREA_OPTION = typer.Option([], "--area", hidden=True, callback=_reject_area)
+_EXCLUDE_AREA_OPTION = typer.Option([], "--exclude-area", hidden=True, callback=_reject_area)
 _SCHEMA_OPTION = typer.Option(
     [],
     "--schema",
@@ -151,12 +162,11 @@ def compare(
         if not scripts_dir.is_dir():
             err_console.print(f"[red]Error:[/red] {scripts_dir} is not a directory")
             raise typer.Exit(2)
-    if report_extra_db and (area or exclude_area or schema or exclude_schema):
+    if report_extra_db and (schema or exclude_schema):
         console.print(
-            "[yellow]⚠[/yellow]  --report-extra-db with --area/--exclude-area/--schema/--exclude-schema will "
-            'report every DB object outside the filtered area(s)/schema(s) as "missing in scripts", since the '
-            "live database has no concept of areas — and isn't itself filtered by --schema either — only the "
-            "scripts side is filtered."
+            "[yellow]⚠[/yellow]  --report-extra-db with --schema/--exclude-schema will "
+            'report every DB object outside the filtered schema(s) as "missing in scripts", since the '
+            "live database isn't itself filtered by --schema — only the scripts side is."
         )
 
     try:
@@ -184,8 +194,6 @@ def compare(
             scripts_schema = parse_directory(
                 scripts_dirs,
                 dialect=backend.dialect,
-                areas=_as_set(area),
-                exclude_areas=_as_set(exclude_area),
                 schemas=_as_set(schema),
                 exclude_schemas=_as_set(exclude_schema),
                 env=env,
@@ -257,9 +265,9 @@ def fetch_missing(
     """Find tables/views/functions that exist in the database but aren't
     tracked under scripts_dir, and reverse-engineer their DDL into new files.
 
-    No --area/--exclude-area here (unlike compare/migrate): this diffs the
+    No --schema/--exclude-schema here (unlike compare/migrate): this diffs the
     full live database against scripts, so filtering the scripts side by
-    area would misreport objects tracked under other areas as missing."""
+    schema would misreport objects tracked under other schemas as missing."""
     if not scripts_dir.is_dir():
         err_console.print(f"[red]Error:[/red] {scripts_dir} is not a directory")
         raise typer.Exit(2)
@@ -370,8 +378,6 @@ def testdb_up(
     """Ensure the container is running, the workspace DB exists, and schema is applied."""
     testdb.ensure_testdb(
         env=env,
-        areas=_as_set(area),
-        exclude_areas=_as_set(exclude_area),
         schemas=_as_set(schema),
         exclude_schemas=_as_set(exclude_schema),
     )
@@ -390,8 +396,6 @@ def testdb_reset(
     """Drop and recreate only this workspace's database, then reapply schema + seed data."""
     testdb.reset_testdb(
         env=env,
-        areas=_as_set(area),
-        exclude_areas=_as_set(exclude_area),
         schemas=_as_set(schema),
         exclude_schemas=_as_set(exclude_schema),
     )
@@ -559,8 +563,6 @@ def migrate_check(
     conninfo, dialect, tracking_table = _migrate_target(url, entra_user, dialect, tracking_table, migrations_dirs)
     local_files = migrate.list_migration_files(
         migrations_dirs,
-        areas=_as_set(area),
-        exclude_areas=_as_set(exclude_area),
         schemas=_as_set(schema),
         exclude_schemas=_as_set(exclude_schema),
         env=env,
@@ -625,7 +627,6 @@ def migrate_apply(
     _require_migration_dirs(migrations_dirs)
 
     conninfo, dialect, tracking_table = _migrate_target(url, entra_user, dialect, tracking_table, migrations_dirs)
-    areas, exclude_areas = _as_set(area), _as_set(exclude_area)
     schemas, exclude_schemas = _as_set(schema), _as_set(exclude_schema)
     target_desc = _describe_target(url, dialect)
     if not yes:
@@ -643,8 +644,6 @@ def migrate_apply(
                 migrations_dirs,
                 conninfo,
                 tracking_table,
-                areas=areas,
-                exclude_areas=exclude_areas,
                 schemas=schemas,
                 exclude_schemas=exclude_schemas,
                 env=env,
@@ -654,8 +653,6 @@ def migrate_apply(
             err_console.print(f"[yellow]⚠[/yellow]  {tracking_table} not found — treating every migration as pending")
             targets = migrate.list_migration_files(
                 migrations_dirs,
-                areas=areas,
-                exclude_areas=exclude_areas,
                 schemas=schemas,
                 exclude_schemas=exclude_schemas,
                 env=env,
@@ -834,8 +831,6 @@ def migrate_baseline(
         migrations_dirs,
         tracking_table,
         up_to=up_to,
-        areas=_as_set(area),
-        exclude_areas=_as_set(exclude_area),
         schemas=_as_set(schema),
         exclude_schemas=_as_set(exclude_schema),
         env=env,
@@ -869,8 +864,6 @@ def compose(
             migrations_out,
             force=force,
             env=env,
-            areas=_as_set(area),
-            exclude_areas=_as_set(exclude_area),
             schemas=_as_set(schema),
             exclude_schemas=_as_set(exclude_schema),
         )
