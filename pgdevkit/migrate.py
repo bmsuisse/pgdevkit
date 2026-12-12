@@ -22,7 +22,6 @@ import sqlglot
 from psycopg import errors as pg_errors
 from psycopg import sql as pg_sql
 
-from pgdevkit.areas import filter_by_area
 from pgdevkit.dialect import Dialect, resolve_dialect
 from pgdevkit.envtag import env_allowed
 from pgdevkit.pyproject_file import find_pyproject
@@ -305,20 +304,17 @@ def find_migration_file(migrations_dirs: Path | Sequence[Path], name: str) -> Pa
 def list_migration_files(
     migrations_dirs: Path | Sequence[Path],
     *,
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
     env: str | None = None,
 ) -> list[Path]:
     """Migration files under one or several directories, ordered by file name across
-    all of them, restricted by area (see `.areas`), by schema (see `.schemas`), and by
+    all of them, restricted by schema (see `.schemas`), and by
     environment tag (see `.envtag`) — e.g. a `2026-07-10_backfill.prod.sql` is only
     included when `env="prod"`. `env=None` (the default) applies no environment
     filtering at all, so every file is a candidate regardless of its tag. The same file
     name in two directories raises `DuplicateMigrationError`, before any filtering."""
     files = _merged_migration_files(migrations_dirs)
-    files = filter_by_area(files, only=areas, exclude=exclude_areas)
     files = filter_by_schema(files, only=schemas, exclude=exclude_schemas)
     return [f for f in files if env_allowed(f, env)]
 
@@ -347,8 +343,6 @@ def pending_migrations(
     conninfo: str,
     tracking_table: str,
     *,
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
     env: str | None = None,
@@ -357,8 +351,6 @@ def pending_migrations(
     applied = applied_migrations(conninfo, tracking_table, dialect)
     files = list_migration_files(
         migrations_dirs,
-        areas=areas,
-        exclude_areas=exclude_areas,
         schemas=schemas,
         exclude_schemas=exclude_schemas,
         env=env,
@@ -449,8 +441,6 @@ def baseline_migrations(
     tracking_table: str,
     *,
     up_to: str | None = None,
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
     env: str | None = None,
@@ -458,14 +448,12 @@ def baseline_migrations(
 ) -> BaselineResult:
     """Record the selected migration files as applied WITHOUT executing them — for a
     database that was built from the declarative folder tree and so already contains
-    their effect. Selection is the same as `pending_migrations` (area/schema/env
+    their effect. Selection is the same as `pending_migrations` (schema/env
     filters); with `up_to` only files whose name sorts <= `up_to` (plain string
     comparison, so pass a full file name or a date-prefixed one) are recorded. Creates
     the tracking table when missing; files already recorded are left untouched."""
     files = list_migration_files(
         migrations_dirs,
-        areas=areas,
-        exclude_areas=exclude_areas,
         schemas=schemas,
         exclude_schemas=exclude_schemas,
         env=env,

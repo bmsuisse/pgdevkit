@@ -17,7 +17,6 @@ from pgdevkit.alter import (
     parse_alter_file,
     validate_alter_set,
 )
-from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.dialect import POSTGRES, Dialect, resolve_dialect
 from pgdevkit.envtag import env_allowed, is_alter_file
 from pgdevkit.models import (
@@ -78,8 +77,6 @@ def parse_directory(
     scripts_dir: Path | Sequence[Path],
     *,
     dialect: str | Dialect = "postgres",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
     env: str | None = None,
@@ -87,7 +84,7 @@ def parse_directory(
     """The schema the scripts define. Several folders (base first) are one schema: alter files
     (`<name>.alter.sql`, see pgdevkit.alter) are folded into the tables and enums they extend after
     everything else is parsed. A broken alter file, a clash of two folders or an unknown alter
-    target (unless an area/schema filter is active, which may have dropped it) is an `AlterError`.
+    target (unless a schema filter is active, which may have dropped it) is an `AlterError`.
     With `env`, files tagged for another environment (see pgdevkit.envtag) are left out; without it
     every file counts, as before."""
     resolved = resolve_dialect(dialect)
@@ -101,11 +98,9 @@ def parse_directory(
                 continue
             if sql_file.name not in ("all.sql", "100_permissions.sql") and not _in_migrations(sql_file, directory):
                 claim_relative_path(seen_relative, directory, sql_file)
-            # Read once and reuse for the area/schema checks and parsing, rather
+            # Read once and reuse for the schema check and parsing, rather
             # than filtering the file list up front (which would need its own read).
             content = sql_file.read_text(encoding="utf-8")
-            if (areas or exclude_areas) and not area_allowed(parse_areas(content), only=areas, exclude=exclude_areas):
-                continue
             if (schemas or exclude_schemas) and not schema_allowed(
                 sql_schemas(content, resolved), only=schemas, exclude=exclude_schemas
             ):
@@ -117,7 +112,7 @@ def parse_directory(
                 continue
             _parse_file(sql_file, db_schema, resolved, content=content)
     validate_alter_set(alters)
-    filters_active = bool(areas or exclude_areas or schemas or exclude_schemas)
+    filters_active = bool(schemas or exclude_schemas)
     # enum values first, like when applying
     for alter in sorted(alters, key=lambda a: not a.is_type):
         _fold_alter(alter, db_schema, resolved, filters_active=filters_active)

@@ -1,15 +1,12 @@
-"""Schema-membership filtering, composable with (but independent of) the
-`-- area:` tag filtering in `areas.py`.
-
-Unlike area, which is an explicit opt-in tag, a file's schema membership is
-derived by parsing its SQL: every schema-qualified (or default-schema, when
+"""Schema-membership filtering. A file's schema membership is derived by
+parsing its SQL: every schema-qualified (or default-schema, when
 unqualified) table/view/function/index/schema reference across every
 statement in the file, DDL or DML alike.
 
 A file whose schema(s) can't be determined -- content sqlglot can't parse at
 all, or with no table/schema reference in it (e.g. a DO block touching no
-table) -- is treated the same as an untagged file for `-- area:`: `only`
-filters always keep it, `exclude` filters never drop it. Being unable to
+table) -- always kept by an `only` filter and never dropped by an `exclude` filter.
+Being unable to
 prove a file belongs to an excluded schema is not the same as proving it
 doesn't, so this errs toward keeping the file in scope rather than silently
 dropping it.

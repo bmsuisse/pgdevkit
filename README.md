@@ -64,93 +64,57 @@ which parses/introspects/diffs like any other column type; see
 handled on the CRUD side (write-side serialization only, no auto-parsing on
 read — `mssql-python` doesn't distinguish `json` columns from `nvarchar`).
 
-### Area and schema filtering
+### Schema filtering
 
-Two independent, composable ways to narrow which files a command touches:
-**area** is an explicit opt-in tag; **schema** is derived automatically from
-each file's own SQL.
+To narrow which files a command touches by DB schema, no tag is needed — schema
+membership is parsed straight out of the SQL itself: every schema-qualified (or
+default-schema, when unqualified) table/view/function/index reference across every
+statement in the file, DDL or DML alike, plus any `CREATE SCHEMA name`. A file whose
+schema(s) can't be determined (unparseable content, or no table/schema reference in it
+at all) is always kept.
 
-#### Area tagging
+`pgdb compare`, `pgdb migrate check`, `pgdb migrate apply`, `pgdb migrate baseline`,
+`pgdb compose`, `pgdb testdb up` and `pgdb testdb reset` accept:
 
-Any migration file or `database/` code file can declare one or more areas by
-starting with a `-- area:` comment:
-
-```sql
--- area: billing
-CREATE TABLE billing.invoices (id int primary key);
-```
-
-A file can declare more than one area, either comma-separated on one line
-(`-- area: billing, reporting`) or across several `-- area:` lines — the
-declared areas union. The directive is only recognized in the file's leading
-comment block (blank lines and `--` comments at the very top, stopping at the
-first real statement); a `-- area:` comment later in the file doesn't count.
-A file with no directive is untagged, and untagged files are treated as
-shared/common.
-
-#### Schema filtering
-
-No tag needed — schema membership is parsed straight out of the SQL itself:
-every schema-qualified (or default-schema, when unqualified) table/view/
-function/index reference across every statement in the file, DDL or DML
-alike, plus any `CREATE SCHEMA name`. A file whose schema(s) can't be
-determined (unparseable content, or no table/schema reference in it at all)
-is treated the same as an untagged file — always kept.
-
-#### Options
-
-`pgdb compare`, `pgdb migrate check`, `pgdb migrate apply`, `pgdb testdb up`,
-and `pgdb testdb reset` all accept:
-
-- `--area NAME` (repeatable) — restrict to files declaring one of the given
-  areas, **plus every untagged file** (untagged files always stay in scope).
-- `--exclude-area NAME` (repeatable) — drop files declaring one of the given
-  areas; untagged files are never dropped by this.
 - `--schema NAME` (repeatable) — restrict to files referencing one of the
   given schemas, **plus every file with no detectable schema reference**.
 - `--exclude-schema NAME` (repeatable) — drop files referencing one of the
   given schemas; files with no detectable reference are never dropped.
 
-All four can be combined — a file must pass every filter it's subject to (an
-area match doesn't excuse a schema mismatch, and vice versa), and a file
-matching both an included and an excluded value on the same axis is
-excluded. Passing none of them applies no filtering (the default, unchanged
-behavior).
+A file matching both an included and an excluded value is excluded. Passing neither
+applies no filtering.
 
 ```bash
-pgdb migrate apply path/to/database/_migration_scripts --url ... --area billing
-pgdb compare path/to/database/ --url ... --exclude-area reporting
 pgdb migrate check path/to/database/_migration_scripts --url ... --schema billing --exclude-schema reporting
 pgdb testdb up --schema billing
 ```
 
-`compare`'s default report (no `--report-extra-db`) only checks that the
-filtered scripts exist correctly in the DB, so it composes safely with area
-and schema filtering. Passing `--report-extra-db` together with either kind
-of filter also reports every DB object outside the filtered area(s)/
-schema(s) as "missing in scripts" — since the live database has no concept
-of areas, and isn't itself filtered by `--schema` either — only the scripts
-side is filtered — so treat that combination's "missing in scripts" results
-with that in mind (the CLI prints a warning when you combine them).
+`compare`'s default report (no `--report-extra-db`) only checks that the filtered scripts
+exist correctly in the DB. Passing `--report-extra-db` together with a schema filter also
+reports every DB object outside the filtered schema(s) as "missing in scripts", since the
+live database isn't filtered by `--schema` — only the scripts side is (the CLI prints a
+warning when you combine them).
 
-`pgdb fetch-missing` deliberately has **no** `--area`/`--exclude-area` (or
-`--schema`/`--exclude-schema`): it diffs the full database against scripts
-to find genuinely untracked objects, so narrowing the scripts side would
-make every object tracked under a different area/schema look "missing" too
-— and `--write` would then reconstruct a duplicate file for something that
-already exists.
+`pgdb fetch-missing` deliberately has no `--schema`/`--exclude-schema`: it diffs the full
+database against scripts to find genuinely untracked objects, so narrowing the scripts side
+would make every object tracked under a different schema look "missing" too — and `--write`
+would then reconstruct a duplicate file for something that already exists.
 
-`pgdevkit.areas` exposes the tag-filtering logic for scripting:
-`parse_areas`/`file_areas` read a file's declared areas, and
-`area_allowed`/`filter_by_area` apply the `only`/`exclude` semantics above.
-`pgdevkit.schemas` exposes the equivalent for schema filtering:
-`sql_schemas`/`file_schemas` detect a file's referenced schemas, and
-`schema_allowed`/`filter_by_schema` apply the same `only`/`exclude`
+`pgdevkit.schemas` exposes the logic for scripting: `sql_schemas`/`file_schemas` detect a
+file's referenced schemas, and `schema_allowed`/`filter_by_schema` apply the `only`/`exclude`
 semantics. `pgdevkit.migrate.list_migration_files`/`pending_migrations` and
-`pgdevkit.parser.parse_directory` take both pairs of keyword arguments
-(`areas`/`exclude_areas` and `schemas`/`exclude_schemas`);
-`pgdevkit.fetch_missing.find_missing_objects` takes neither, for the reason
-above.
+`pgdevkit.parser.parse_directory` take `schemas`/`exclude_schemas` keyword arguments;
+`pgdevkit.fetch_missing.find_missing_objects` takes neither, for the reason above.
+
+### Migrating from areas (pgdevkit 1.0)
+
+Area filtering — the `-- area: NAME` tag, `--area`/`--exclude-area`, and the `areas`/
+`exclude_areas` keyword arguments (plus `pgdevkit.areas`) — was removed in 1.0. Split the
+project into one database folder per area instead and list them in
+`[tool.pgdevkit].database_dirs` (see
+"[Alter files and several database folders](#alter-files-and-several-database-folders)"),
+or pass only the folders you need to a command. `--area`/`--exclude-area` now exit with an
+error that says so; a leftover `-- area:` comment in an SQL file is just a comment.
 
 ## Environment-tagged files (`<name>.<env>.sql`)
 
@@ -209,8 +173,8 @@ def ensure_test_postgres():
 CLI: `pgdb testdb up|reset|run-sql|status|shell|clean|list-orphaned`. `up`/`reset`
 accept `--env` (default `local_test`) — see "Environment-tagged files" above.
 
-`up`/`reset` accept `--area`/`--exclude-area` and `--schema`/`--exclude-schema`
-(see "Area and schema filtering" above) to scope which `database/` files get
+`up`/`reset` accept `--schema`/`--exclude-schema`
+(see "Schema filtering" above) to scope which `database/` files get
 applied — e.g. `pgdb testdb up --schema billing` for a test DB with only the
 `billing` schema's tables/views/functions, without waiting on the rest of the
 project's schema to apply. `ensure_testdb`/`reset_testdb` take the same
@@ -390,7 +354,7 @@ out. The database-touching ones take `dialect="postgres" | "mssql"`.
 
 An app assembled from a base and modules/apps keeps one migrations folder per
 part. Pass them all: the files are merged and ordered globally by file name (so
-date-prefixed names interleave across folders), and `--area`/`--schema`/`--env`
+date-prefixed names interleave across folders), and `--schema`/`--env`
 filters apply across all of them. The same file name in two folders is an error
 (`DuplicateMigrationError`), because the tracking table is keyed by file name.
 `--file NAME` is looked up in every folder and the default tracking table comes
@@ -420,7 +384,7 @@ pgdb migrate baseline base/database/migrations module/database/migrations --url 
 pgdb migrate baseline base/database/migrations --url postgresql://... --up-to 2026-07-10_customer_geocode.sql
 ```
 
-It takes the same `--tracking-table`, `--area`, `--exclude-area`, `--schema`,
+It takes the same `--tracking-table`, `--schema`,
 `--exclude-schema`, `--env`, `--dialect` and `--entra-user` options as `apply`
 (and `--yes` to skip the confirmation). `--up-to` compares file names as plain
 strings. Library: `pgdevkit.migrate.baseline_migrations(conninfo, dirs,
@@ -449,7 +413,7 @@ The top-level `_migration_scripts/` and `migrations/` folders of every source ar
 not copied into `--out`; with `--migrations-out` their files are merged into one
 directory instead (the same file name twice is an error). `--out` (and
 `--migrations-out`) must not exist or be empty, `--force` wipes it; it may not
-overlap a source folder. `--env`, `--area`, `--exclude-area`, `--schema` and
+overlap a source folder. `--env`, `--schema` and
 `--exclude-schema` select files the way they do for `pgdb testdb`, applied per
 source file before merging. Library: `pgdevkit.compose.compose_directories`.
 

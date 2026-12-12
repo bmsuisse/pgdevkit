@@ -18,7 +18,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pgdevkit.areas import filter_by_area
 from pgdevkit.envtag import ALTER_MARKER, env_allowed, is_alter_file
 from pgdevkit.migrate import list_migration_files
 from pgdevkit.parser import IGNORED_DIR_NAMES
@@ -85,13 +84,10 @@ def _filtered(
     found: dict[Path, list[Path]],
     *,
     env: str | None,
-    areas: frozenset[str] | None,
-    exclude_areas: frozenset[str] | None,
     schemas: frozenset[str] | None,
     exclude_schemas: frozenset[str] | None,
 ) -> dict[Path, list[Path]]:
     sql_files = [p for paths in found.values() for p in paths if p.suffix == ".sql" and env_allowed(p, env)]
-    sql_files = filter_by_area(sql_files, only=areas, exclude=exclude_areas)
     kept = set(filter_by_schema(sql_files, only=schemas, exclude=exclude_schemas))
     result: dict[Path, list[Path]] = {}
     for rel, paths in found.items():
@@ -133,8 +129,6 @@ def compose_directories(
     *,
     force: bool = False,
     env: str | None = None,
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> ComposeResult:
@@ -147,7 +141,7 @@ def compose_directories(
     `IGNORED_DIR_NAMES` folders are skipped. The top-level `_migration_scripts` and
     `migrations` folders of every source are not copied into `out`; with `migrations_out`
     their files are merged into that directory instead (the same file name twice raises
-    `DuplicateMigrationError`). `env` and the area/schema filters select files the way
+    `DuplicateMigrationError`). `env` and the schema filters select files the way
     they do for `pgdb testdb`. `out` and `migrations_out` must not exist or be empty,
     unless `force` wipes them."""
     if not dirs:
@@ -170,8 +164,6 @@ def compose_directories(
         list_migration_files(
             [s / name for s in sources for name in MIGRATION_DIR_NAMES],
             env=env,
-            areas=areas,
-            exclude_areas=exclude_areas,
             schemas=schemas,
             exclude_schemas=exclude_schemas,
         )
@@ -181,8 +173,6 @@ def compose_directories(
     found = _filtered(
         _collect(sources),
         env=env,
-        areas=areas,
-        exclude_areas=exclude_areas,
         schemas=schemas,
         exclude_schemas=exclude_schemas,
     )

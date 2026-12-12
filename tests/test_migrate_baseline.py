@@ -91,13 +91,13 @@ def test_baseline_creates_a_missing_tracking_schema(clean_db: str, dirs: list[Pa
     assert _recorded(clean_db, "myapp.migs") == ["2026-01-01_a.sql", "2026-02-01_b.sql", "2026-03-01_c.sql"]
 
 
-def test_baseline_honours_area_and_env_filters(clean_db: str, tmp_path: Path) -> None:
+def test_baseline_honours_schema_and_env_filters(clean_db: str, tmp_path: Path) -> None:
     _write(tmp_path, "001_common.sql")
-    _write(tmp_path, "002_billing.sql", "-- area: billing\nselect 1;\n")
+    _write(tmp_path, "002_billing.sql", "create table billing.a (id int);\n")
     _write(tmp_path, "003_grants.prod.sql")
 
     assert migrate.baseline_migrations(
-        clean_db, tmp_path, TRACKING, exclude_areas=frozenset({"billing"}), env="local_test"
+        clean_db, tmp_path, TRACKING, exclude_schemas=frozenset({"billing"}), env="local_test"
     ).recorded == ["001_common.sql"]
 
 

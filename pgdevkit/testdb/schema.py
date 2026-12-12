@@ -24,7 +24,6 @@ from pgdevkit.alter import (
     read_patch,
     validate_alter_set,
 )
-from pgdevkit.areas import area_allowed, parse_areas
 from pgdevkit.db.complex_types import ComplexHelper
 from pgdevkit.dialect import POSTGRES, SYSTEM_SCHEMAS, Dialect
 from pgdevkit.envtag import env_allowed, is_alter_file, strip_env_suffix
@@ -150,8 +149,6 @@ def _iter_sql_files_lazy(
     dialect: Dialect = POSTGRES,
     *,
     env: str = "local_test",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> Iterator[tuple[Path, str]]:
@@ -173,7 +170,7 @@ def _iter_sql_files_lazy(
     A file tagged for another environment (see pgdevkit.envtag) is dropped
     during the initial file walk, before dependency ordering even sees it.
 
-    A file dropped by the area/schema filter is skipped entirely -- as if it
+    A file dropped by the schema filter is skipped entirely -- as if it
     didn't exist -- so it never delivers a dependency another (in-scope)
     file waits on; that's the same tradeoff `list_migration_files`/
     `parse_directory` make for migrations/database code files.
@@ -199,15 +196,13 @@ def _iter_sql_files_lazy(
                 claim_relative_path(seen_relative, base_dir, path)
                 files.append(path)
 
-    # Like every other file, an alter file the area/schema filter drops is not looked at any further:
+    # Like every other file, an alter file the schema filter drops is not looked at any further:
     # only the ones that stay are parsed and validated (a broken one outside the scope is not our problem).
     alters: dict[Path, AlterFile] = {}
     for path in files:
         if not is_alter_file(path):
             continue
         text = path.read_text(encoding="utf-8")
-        if (areas or exclude_areas) and not area_allowed(parse_areas(text), only=areas, exclude=exclude_areas):
-            continue
         if (schemas or exclude_schemas) and not schema_allowed(
             sql_schemas(text, dialect), only=schemas, exclude=exclude_schemas
         ):
@@ -215,7 +210,7 @@ def _iter_sql_files_lazy(
         alters[path] = parse_alter_file(path, text, dialect)
         check_location(alters[path])
     validate_alter_set(alters.values())
-    filters_active = bool(areas or exclude_areas or schemas or exclude_schemas)
+    filters_active = bool(schemas or exclude_schemas)
     declared_by_lower: dict[str, str] = {}
 
     delivered: set[str] = set()
@@ -225,8 +220,6 @@ def _iter_sql_files_lazy(
 
     for file in sorted(files, key=lambda p: (_get_type_order(p), p.name)):
         content = file.read_text(encoding="utf-8")
-        if (areas or exclude_areas) and not area_allowed(parse_areas(content), only=areas, exclude=exclude_areas):
-            continue
         if (schemas or exclude_schemas) and not schema_allowed(
             sql_schemas(content, dialect), only=schemas, exclude=exclude_schemas
         ):
@@ -289,8 +282,6 @@ def _iter_sql_files(
     dialect: Dialect = POSTGRES,
     *,
     env: str = "local_test",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> Iterator[tuple[Path, str]]:
@@ -302,8 +293,6 @@ def _iter_sql_files(
                 database_dir,
                 dialect,
                 env=env,
-                areas=areas,
-                exclude_areas=exclude_areas,
                 schemas=schemas,
                 exclude_schemas=exclude_schemas,
             )
@@ -468,8 +457,6 @@ async def apply_schema(
     *,
     dialect: Dialect = POSTGRES,
     env: str = "local_test",
-    areas: frozenset[str] | None = None,
-    exclude_areas: frozenset[str] | None = None,
     schemas: frozenset[str] | None = None,
     exclude_schemas: frozenset[str] | None = None,
 ) -> None:
@@ -488,10 +475,10 @@ async def apply_schema(
     databases, not for building a fresh schema. The base object files under
     `database_dir` must reflect the current, final schema on their own.
 
-    `areas`/`exclude_areas` and `schemas`/`exclude_schemas` restrict which
-    files get applied, the same as `pgdevkit migrate`/`compare` — handy for
-    standing up a test DB scoped to one area or schema instead of the whole
-    project."""
+    `schemas`/`exclude_schemas` restrict which files get applied, the same
+    as `pgdevkit migrate`/`compare` — handy for standing up a test DB scoped
+    to one schema instead of the whole project. To split a project by
+    feature, use several database folders (`[tool.pgdevkit].database_dirs`)."""
     await con.set_autocommit(True)
     for extension in extensions:
         await con.execute(SQL("CREATE EXTENSION IF NOT EXISTS {e}").format(e=Identifier(extension)))
@@ -526,8 +513,6 @@ async def apply_schema(
         database_dir,
         dialect,
         env=env,
-        areas=areas,
-        exclude_areas=exclude_areas,
         schemas=schemas,
         exclude_schemas=exclude_schemas,
     ):

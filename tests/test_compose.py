@@ -187,10 +187,10 @@ def test_missing_source_and_no_source_are_errors(base: Path, tmp_path: Path) -> 
         compose_directories([], tmp_path / "out")
 
 
-def test_env_and_area_filters_select_files(base: Path, module: Path, tmp_path: Path) -> None:
+def test_env_and_schema_filters_select_files(base: Path, module: Path, tmp_path: Path) -> None:
     _write(base, "grants.prod.sql")
-    _write(base, "billing.sql", "-- area: billing\nselect 1;\n")
-    _write(module, "reporting.sql", "-- area: reporting\nselect 1;\n")
+    _write(base, "billing.sql", "create table billing.a (id int);\n")
+    _write(module, "reporting.sql", "create table reporting.a (id int);\n")
     _write(module, "_migration_scripts/2026-03-01_prod.prod.sql")
     out = tmp_path / "out"
 
@@ -199,7 +199,7 @@ def test_env_and_area_filters_select_files(base: Path, module: Path, tmp_path: P
         out,
         tmp_path / "mig",
         env="local_test",
-        exclude_areas=frozenset({"billing"}),
+        exclude_schemas=frozenset({"billing"}),
     )
 
     tree = _tree(out)

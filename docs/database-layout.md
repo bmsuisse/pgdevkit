@@ -143,7 +143,7 @@ What an alter file may contain, so that it is safe to re-apply and to run agains
 `pgdb testdb` applies alter files right after the `tables` (enum alters, then table alters), before
 functions and views, one statement at a time. A `<name>.alter.<env>.sql` is applied only for that
 `--env`, like any env-tagged file (`customer.alter.sql` and `customer.alter.prod.sql` can both exist).
-An alter file whose target does not exist is an error, unless an `--area`/`--schema` filter may have
+An alter file whose target does not exist is an error, unless a `--schema` filter may have
 dropped the target.
 
 **Values for the new columns** come from `<name>.alter.test_data.json`: a list of objects with the primary

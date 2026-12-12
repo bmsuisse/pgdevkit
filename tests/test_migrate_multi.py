@@ -65,26 +65,28 @@ def test_same_name_in_two_directories_is_an_error_naming_both_paths(two_dirs: tu
 
 def test_duplicate_is_detected_even_if_a_filter_would_drop_one_of_them(two_dirs: tuple[Path, Path]) -> None:
     base, module = two_dirs
-    _write(module, "2026-01-01_a.sql", "-- area: billing\nselect 1;\n")
+    _write(module, "2026-01-01_a.sql", "create table billing.t (id int);\n")
     with pytest.raises(DuplicateMigrationError):
-        list_migration_files([base, module], exclude_areas=frozenset({"billing"}))
+        list_migration_files([base, module], exclude_schemas=frozenset({"billing"}))
 
 
-def test_area_and_env_filters_apply_across_directories(tmp_path: Path) -> None:
+def test_schema_and_env_filters_apply_across_directories(tmp_path: Path) -> None:
     base, module = tmp_path / "base", tmp_path / "module"
     _write(base, "001_common.sql")
-    _write(base, "002_billing.sql", "-- area: billing\nselect 1;\n")
-    _write(module, "003_reporting.sql", "-- area: reporting\nselect 1;\n")
+    _write(base, "002_billing.sql", "create table billing.a (id int);\n")
+    _write(module, "003_reporting.sql", "create table reporting.a (id int);\n")
     _write(module, "004_grants.prod.sql")
     _write(module, "005_other.staging.sql")
 
-    assert [p.name for p in list_migration_files([base, module], areas=frozenset({"reporting"}))] == [
+    assert [p.name for p in list_migration_files([base, module], schemas=frozenset({"reporting"}))] == [
         "001_common.sql",
         "003_reporting.sql",
         "004_grants.prod.sql",
         "005_other.staging.sql",
     ]
-    assert [p.name for p in list_migration_files([base, module], exclude_areas=frozenset({"billing"}), env="prod")] == [
+    assert [
+        p.name for p in list_migration_files([base, module], exclude_schemas=frozenset({"billing"}), env="prod")
+    ] == [
         "001_common.sql",
         "003_reporting.sql",
         "004_grants.prod.sql",
