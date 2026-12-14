@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -101,3 +102,7 @@ class DatabaseSchema:
     enums: dict[str, EnumDef] = field(default_factory=dict)
     composites: dict[str, CompositeTypeDef] = field(default_factory=dict)
     indexes: dict[str, IndexDef] = field(default_factory=dict)
+    # "schema.table" -> the folder whose scripts define it. A layer file wins over a migration (a migration
+    # that created a table before it moved to another folder stays history); between layer files the first
+    # folder wins. Only filled by `parse_directory`.
+    table_folders: dict[str, Path] = field(default_factory=dict)

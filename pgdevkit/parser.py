@@ -92,6 +92,7 @@ def parse_directory(
     directories = [Path(scripts_dir)] if isinstance(scripts_dir, (str, os.PathLike)) else list(scripts_dir)
     seen_relative: dict[tuple[str, ...], Path] = {}
     alters: list[AlterFile] = []
+    from_migration: set[str] = set()  # tables whose folder is known only from a migration so far
     for directory in directories:
         for sql_file in sorted(_iter_sql_files(directory)):
             if env is not None and not env_allowed(sql_file, env):
@@ -110,13 +111,39 @@ def parse_directory(
                 check_location(alter)
                 alters.append(alter)
                 continue
+            before = dict(db_schema.tables)
             _parse_file(sql_file, db_schema, resolved, content=content)
+            _record_table_folders(
+                db_schema, before, directory, from_migration, in_migration=_in_migrations(sql_file, directory)
+            )
     validate_alter_set(alters)
     filters_active = bool(schemas or exclude_schemas)
     # enum values first, like when applying
     for alter in sorted(alters, key=lambda a: not a.is_type):
         _fold_alter(alter, db_schema, resolved, filters_active=filters_active)
     return db_schema
+
+
+def _record_table_folders(
+    db_schema: DatabaseSchema,
+    before: dict[str, TableDef],
+    directory: Path,
+    from_migration: set[str],
+    *,
+    in_migration: bool,
+) -> None:
+    """Note `directory` as the folder of every table the file just parsed (created or redefined)."""
+    for name, table in db_schema.tables.items():
+        if before.get(name) is table:
+            continue
+        known = name in db_schema.table_folders
+        if known and not (name in from_migration and not in_migration):
+            continue
+        db_schema.table_folders[name] = directory
+        if in_migration:
+            from_migration.add(name)
+        else:
+            from_migration.discard(name)
 
 
 def _in_migrations(path: Path, directory: Path) -> bool:

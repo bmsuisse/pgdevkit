@@ -76,3 +76,37 @@ def test_update_stats_then_get_stats(tmp_path: Path) -> None:
     finally:
         with psycopg.connect(admin, autocommit=True) as con:
             con.execute(SQL("DROP DATABASE IF EXISTS {}").format(Identifier(TEST_DB)))
+
+
+@requires_podman
+def test_update_stats_with_several_folders_writes_each_table_to_its_folder(tmp_path: Path) -> None:
+    ensure_container()
+    db = f"{TEST_DB}_folders"
+    admin = constants.conninfo("postgres")
+    dsn = constants.conninfo(db)
+    base, module = tmp_path / "base", tmp_path / "module"
+    (base / "2_dim" / "tables").mkdir(parents=True)
+    (module / "2_dim" / "tables").mkdir(parents=True)
+    (base / "2_dim" / "tables" / "alpha.sql").write_text("CREATE TABLE public.alpha (id int PRIMARY KEY);")
+    (module / "2_dim" / "tables" / "beta.sql").write_text("CREATE TABLE public.beta (id int PRIMARY KEY, note text);")
+    with psycopg.connect(admin, autocommit=True) as con:
+        con.execute(SQL("DROP DATABASE IF EXISTS {}").format(Identifier(db)))
+        con.execute(SQL("CREATE DATABASE {}").format(Identifier(db)))
+    try:
+        with psycopg.connect(dsn, autocommit=True) as con:
+            con.execute("CREATE TABLE public.alpha (id int PRIMARY KEY)")
+            con.execute("CREATE TABLE public.beta (id int PRIMARY KEY, note text)")
+            con.execute("CREATE TABLE public.by_hand (id int)")
+
+        r = runner.invoke(app, ["update-stats", str(base), str(module), "--url", dsn, "--exact", "--analyze"])
+        assert r.exit_code == 0, r.output
+        assert list(json.loads((base / "_stats" / "_tables.json").read_text())) == ["public.alpha", "public.by_hand"]
+        assert list(json.loads((module / "_stats" / "_tables.json").read_text())) == ["public.beta"]
+        assert (module / "_stats" / "public.beta.json").exists()
+        assert not (base / "_stats" / "public.beta.json").exists()
+
+        got = json.loads(runner.invoke(app, ["get-stats", str(base), str(module), "public.beta"]).stdout)
+        assert got["public.beta"]["columns"]["note"]["data_type"] == "text"
+    finally:
+        with psycopg.connect(admin, autocommit=True) as con:
+            con.execute(SQL("DROP DATABASE IF EXISTS {}").format(Identifier(db)))
