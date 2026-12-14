@@ -23,6 +23,7 @@ from pgdevkit.diff import DiffKind, compute_diff
 from pgdevkit.fetch_missing import SUBFOLDER, find_missing_objects, layer_folder_for, reconstruct_ddl
 from pgdevkit.parser import parse_directory
 from pgdevkit.swap.cli import swap_app
+from pgdevkit.testdb.config import load_config
 
 app = typer.Typer(name="pgdb", help="PostgreSQL database schema tools")
 console = Console()
@@ -86,13 +87,18 @@ _FETCH_MISSING_ONLY_OPTION = typer.Option(
     [], "--only", help="Only fetch schema.name (repeatable); default is everything"
 )
 _UPDATE_STATS_SCRIPTS_DIR_ARGUMENT = typer.Argument(
-    ..., help="The database/ folder; stats are written to <scripts_dir>/_stats/"
+    None,
+    help="The database/ folder; stats are written to <folder>/_stats/. Give several (base first, the same list as "
+    "[tool.pgdevkit].database_dirs; default: that list) and each table's stats go to the folder that defines it",
 )
 _UPDATE_STATS_TABLE_OPTION = typer.Option(
     [], "--table", help="Only update schema.name (repeatable); default is every table"
 )
-_GET_STATS_SCRIPTS_DIR_ARGUMENT = typer.Argument(..., help="The database/ folder containing _stats/")
-_GET_STATS_TABLES_ARGUMENT = typer.Argument(None, help="schema.name of the tables (default: all)")
+_GET_STATS_ARGUMENT = typer.Argument(
+    None,
+    help="Database folders (existing directories, base first; default: [tool.pgdevkit].database_dirs) "
+    "followed by the schema.name of the tables (default: all)",
+)
 _TESTDB_RUN_SQL_FILE_ARGUMENT = typer.Argument(None, help="Path to a .sql file")
 _CHECK_DIRS_ARGUMENT = typer.Argument(
     ..., help="Database folders, base first (the same list as [tool.pgdevkit].database_dirs)"
@@ -319,9 +325,14 @@ def fetch_missing(
     console.print(f"\nWrote {written} file(s).")
 
 
+def _stats_default_dirs() -> list[Path]:
+    config = load_config()
+    return [config.root / d for d in config.database_dirs]
+
+
 @app.command("update-stats")
 def update_stats(
-    scripts_dir: Path = _UPDATE_STATS_SCRIPTS_DIR_ARGUMENT,
+    scripts_dirs: list[Path] = _UPDATE_STATS_SCRIPTS_DIR_ARGUMENT,
     url: str = typer.Option(..., "--url", help="PostgreSQL DSN (postgresql://user:pass@host:port/db)"),
     entra_user: str | None = typer.Option(None, "--entra-user", help="Azure Entra user (triggers token auth)"),
     table: list[str] = _UPDATE_STATS_TABLE_OPTION,
@@ -330,10 +341,13 @@ def update_stats(
     dialect: str = typer.Option("postgres", "--dialect", help="postgres (default) or mssql"),
 ) -> None:
     """Store table stats in _stats/_tables.json (keyed by schema.name, sorted)
-    and column stats in _stats/<schema.name>.json."""
-    if not scripts_dir.is_dir():
-        err_console.print(f"[red]Error:[/red] {scripts_dir} is not a directory")
-        raise typer.Exit(2)
+    and column stats in _stats/<schema.name>.json. With several folders every table goes to the
+    folder whose scripts define it (a table no folder defines goes to the first)."""
+    dirs = scripts_dirs or _stats_default_dirs()
+    for directory in dirs:
+        if not directory.is_dir():
+            err_console.print(f"[red]Error:[/red] {directory} is not a directory")
+            raise typer.Exit(2)
     try:
         dialect = get_backend(dialect).dialect.name
     except ValueError as e:
@@ -348,19 +362,28 @@ def update_stats(
     except KeyError as e:
         err_console.print(f"[red]Error:[/red] unknown table(s): {e.args[0]}")
         raise typer.Exit(2) from e
-    path = stats.write_stats(scripts_dir, tables, columns, prune=not table)
-    console.print(f"Updated stats for {len(tables)} table(s) in {path.parent}")
+    owners = None
+    if len(dirs) > 1:
+        try:
+            owners = stats.table_folders(dirs, list(tables), dialect=dialect)
+        except AlterError as e:
+            err_console.print(f"[red]Error:[/red] {e}")
+            raise typer.Exit(1) from e
+    path = stats.write_stats(dirs, tables, columns, prune=not table, owners=owners)
+    where = ", ".join(sorted({str(stats.stats_dir(d)) for d in owners.values()})) if owners else str(path.parent)
+    console.print(f"Updated stats for {len(tables)} table(s) in {where}")
 
 
 @app.command("get-stats")
 def get_stats(
-    scripts_dir: Path = _GET_STATS_SCRIPTS_DIR_ARGUMENT,
-    tables: list[str] = _GET_STATS_TABLES_ARGUMENT,
+    targets: list[str] = _GET_STATS_ARGUMENT,
     no_columns: bool = typer.Option(False, "--no-columns", help="Omit column stats"),
 ) -> None:
-    """Print stored stats (read from the _stats JSON files, no DB access) as JSON."""
+    """Print stored stats (read from the _stats JSON files of every folder, no DB access) as JSON."""
+    dirs = [Path(t) for t in targets or [] if Path(t).is_dir()]
+    tables = [t for t in targets or [] if not Path(t).is_dir()]
     try:
-        result = stats.read_stats(scripts_dir, tables or [], columns=not no_columns)
+        result = stats.read_stats(dirs or _stats_default_dirs(), tables, columns=not no_columns)
     except (FileNotFoundError, KeyError) as e:
         err_console.print(f"[red]Error:[/red] {e.args[0]}")
         raise typer.Exit(2) from e

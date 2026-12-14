@@ -153,7 +153,8 @@ env-tagged alter file not applied here, is ignored), rows may set different colu
 and a row that the owner's test data does not have is an error — a patch never inserts.
 
 Other commands take the same folders: `pgdb compare [--env E] dir1 dir2 ...` folds the alter files into the objects
-before comparing; `pgdb check [--env E] dir1 dir2 ...` validates the folders without a database; `pgdb migrate
+before comparing; `pgdb check [--env E] dir1 dir2 ...` validates the folders without a database; `pgdb update-stats dir1 dir2 ...` and
+`pgdb get-stats dir1 dir2 ...` keep each table's stats in the `_stats/` of the folder that defines it; `pgdb migrate
 check|apply dir1 dir2 ...` merges migration folders; `pgdb migrate baseline` records migrations as
 applied; `pgdb compose dir1 dir2 --out dir` writes the merged folder (see the README).
 

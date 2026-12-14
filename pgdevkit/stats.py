@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -239,41 +240,96 @@ def collect_stats(
     return tables, columns
 
 
+def _as_dirs(scripts_dir: Path | Sequence[Path]) -> list[Path]:
+    return [scripts_dir] if isinstance(scripts_dir, Path) else list(scripts_dir)
+
+
+def _read_tables_file(scripts_dir: Path) -> dict[str, Any]:
+    path = stats_dir(scripts_dir) / TABLES_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _column_files(scripts_dir: Path) -> list[Path]:
+    folder = stats_dir(scripts_dir)
+    if not folder.is_dir():
+        return []
+    return [p for p in folder.glob("*.json") if p.name != TABLES_FILE]
+
+
+def table_folders(scripts_dirs: Sequence[Path], names: Sequence[str], dialect: str = "postgres") -> dict[str, Path]:
+    """The folder that owns each "schema.table": the one whose scripts define it (see `DatabaseSchema.table_folders`).
+    A table no folder defines (made by hand, by an extension) goes to the first folder, the base."""
+    from pgdevkit.parser import parse_directory
+
+    defined = parse_directory(list(scripts_dirs), dialect=dialect).table_folders
+    return {name: defined.get(name, scripts_dirs[0]) for name in names}
+
+
 def write_stats(
-    scripts_dir: Path, tables: dict[str, dict[str, Any]], columns: dict[str, dict[str, Any]], prune: bool = False
+    scripts_dir: Path | Sequence[Path],
+    tables: dict[str, dict[str, Any]],
+    columns: dict[str, dict[str, Any]],
+    prune: bool = False,
+    owners: Mapping[str, Path] | None = None,
 ) -> Path:
     """Merge into _stats/_tables.json (keys sorted; tables not in `tables` are kept,
     unless prune=True, which drops them and their column files — use for a full run)
-    and write one _stats/<schema.table>.json per table for column stats."""
-    path = stats_dir(scripts_dir) / TABLES_FILE
-    existing: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if prune:
-        for gone in set(existing) - set(tables):
-            column_stats_path(scripts_dir, gone).unlink(missing_ok=True)
-        existing = {}
-    existing.update(tables)
-    _write_json(path, existing)
-    for qn, cols in columns.items():
-        _write_json(column_stats_path(scripts_dir, qn), cols)
-    return path
+    and write one _stats/<schema.table>.json per table for column stats.
+
+    With several folders, `owners` says which folder holds each table (`table_folders`): a folder's `_stats/` has
+    only the tables it owns. The entries a table still has in another folder (from before the split) are removed.
+    Returns the first folder's `_tables.json`."""
+    dirs = _as_dirs(scripts_dir)
+    if len(dirs) > 1 and owners is None:
+        raise ValueError("several folders need `owners` (see table_folders)")
+    owner_of = {qn: (owners[qn] if owners is not None else dirs[0]) for qn in tables}
+    for directory in dirs:
+        mine = {qn: v for qn, v in tables.items() if owner_of[qn] == directory}
+        existing = _read_tables_file(directory)
+        if prune:
+            for stale in _column_files(directory):
+                if stale.stem not in mine:
+                    stale.unlink()
+            existing = {}
+        else:
+            # Entries of tables this run puts in another folder are history of an earlier layout.
+            for moved in set(existing) & (set(tables) - set(mine)):
+                del existing[moved]
+                column_stats_path(directory, moved).unlink(missing_ok=True)
+        existing.update(mine)
+        if existing or stats_dir(directory).is_dir():
+            _write_json(stats_dir(directory) / TABLES_FILE, existing)
+        for qn in mine:
+            _write_json(column_stats_path(directory, qn), columns[qn])
+    return stats_dir(dirs[0]) / TABLES_FILE
 
 
-def read_stats(scripts_dir: Path, names: list[str], columns: bool = True) -> dict[str, Any]:
+def read_stats(scripts_dir: Path | Sequence[Path], names: list[str], columns: bool = True) -> dict[str, Any]:
     """Stats for the given "schema.table" names (all tables if empty), read
-    from the JSON files. Unknown tables raise KeyError."""
-    path = stats_dir(scripts_dir) / TABLES_FILE
-    if not path.exists():
-        raise FileNotFoundError(f"{path} not found — run `pgdb update-stats` first")
-    all_tables: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    from the JSON files of every folder (base first; a table listed by several folders is taken from the first).
+    The column stats are looked up in the folder of the entry first, then in the others: a project that split its
+    folders before `update-stats` knew them keeps them in the folder that owns the table.
+    Unknown tables raise KeyError."""
+    dirs = _as_dirs(scripts_dir)
+    all_tables: dict[str, tuple[dict[str, Any], Path]] = {}
+    for directory in dirs:
+        for qn, entry in _read_tables_file(directory).items():
+            all_tables.setdefault(qn, (entry, directory))
+    if not all_tables and not any((stats_dir(d) / TABLES_FILE).exists() for d in dirs):
+        raise FileNotFoundError(f"{stats_dir(dirs[0]) / TABLES_FILE} not found — run `pgdb update-stats` first")
     wanted = names or sorted(all_tables)
     missing = [n for n in wanted if n not in all_tables]
     if missing:
         raise KeyError(", ".join(missing))
     result: dict[str, Any] = {}
     for qn in wanted:
-        entry = dict(all_tables[qn])
-        cpath = column_stats_path(scripts_dir, qn)
-        if columns and cpath.exists():
-            entry["columns"] = json.loads(cpath.read_text(encoding="utf-8"))
+        entry_data, home = all_tables[qn]
+        entry = dict(entry_data)
+        if columns:
+            for directory in [home, *(d for d in dirs if d != home)]:
+                cpath = column_stats_path(directory, qn)
+                if cpath.exists():
+                    entry["columns"] = json.loads(cpath.read_text(encoding="utf-8"))
+                    break
         result[qn] = entry
     return result

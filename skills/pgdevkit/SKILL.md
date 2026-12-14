@@ -405,7 +405,16 @@ pgdb get-stats database/ --no-columns                                   # all ta
 
 MSSQL: add `--dialect mssql` (needs the `mssql` extra). Row counts and sizes come from `sys.dm_db_partition_stats`; SQL Server has no `pg_stats`, so column `null_fraction`/`n_distinct`/`avg_width` are `null` unless `--exact` is given, which scans each table to compute them. `--analyze` runs `UPDATE STATISTICS`.
 
-To read the stats from code or a script, just `json.load` `database/_stats/_tables.json` (and `database/_stats/<schema.table>.json` for columns).
+**Several database folders** (`[tool.pgdevkit].database_dirs`): pass them all, base first (or none: the configured list is used). Each table's stats go to the `_stats/` of the folder whose scripts define it, so a module's stats move with its tables. A layer file wins over a migration that created the table earlier (history); a table no folder defines goes to the first folder.
+
+```bash
+pgdb update-stats core/database modules/tasks/database --url postgresql://... --analyze   # or just: pgdb update-stats --url ...
+pgdb get-stats core/database modules/tasks/database public.users                         # folders first, then tables; or just: pgdb get-stats public.users
+```
+
+A full run rewrites every folder's `_stats/` (stale entries and column files go); `--table` updates only those tables and drops their entry from the other folders. `get-stats` merges the folders (a table listed twice comes from the first) and finds a table's column file in any of them, so stats written before a split still read correctly until the next `update-stats`.
+
+To read the stats from code or a script, just `json.load` `database/_stats/_tables.json` (and `database/_stats/<schema.table>.json` for columns) of each folder.
 
 ---
 
