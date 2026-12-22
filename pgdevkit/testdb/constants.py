@@ -6,7 +6,7 @@ from psycopg.conninfo import make_conninfo
 
 CONTAINER_NAME = "pgdevkit-postgres"
 IMAGE = os.environ.get("PGDEVKIT_TESTDB_IMAGE", "pgvector/pgvector:pg18-trixie")
-HOST = os.environ.get("PGDEVKIT_TESTDB_HOST", "localhost")
+HOST = os.environ.get("PGDEVKIT_TESTDB_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PGDEVKIT_TESTDB_PORT", "54322"))
 USER = os.environ.get("PGDEVKIT_TESTDB_USER", "postgres")
 PASSWORD = os.environ.get("PGDEVKIT_TESTDB_PASSWORD", "testpwd")

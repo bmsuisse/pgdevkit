@@ -63,3 +63,12 @@ def test_docker_resource_env_vars_override_defaults(monkeypatch: pytest.MonkeyPa
     finally:
         monkeypatch.undo()
         importlib.reload(constants)
+
+
+def test_default_host_is_ipv4_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PGDEVKIT_TESTDB_MSSQL_HOST", raising=False)
+    try:
+        importlib.reload(constants)
+        assert constants.HOST == "127.0.0.1"
+    finally:
+        importlib.reload(constants)

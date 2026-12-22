@@ -5,7 +5,7 @@ Add `engine = "mssql"` to `[tool.pgdevkit]` (or set
 Server container instead of Postgres — same one-container-per-machine,
 one-database-per-workspace model. Requires the `mssql` extra (`pip install pgdevkit[mssql]`).
 
-Container defaults (`localhost:14330`, `sa`/a generated complexity-valid
+Container defaults (`127.0.0.1:14330`, `sa`/a generated complexity-valid
 password) can be overridden with `PGDEVKIT_TESTDB_MSSQL_HOST`, `_PORT`,
 `_USER`, `_PASSWORD`, `_IMAGE`, `_MEMORY_LIMIT_MB`. The container only
 bootstraps the `sa` login — additional logins are a known limitation.
