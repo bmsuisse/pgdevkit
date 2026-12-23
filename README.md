@@ -208,7 +208,7 @@ checked out at `project_root`, without touching Postgres or diffing against
 other worktrees. Useful for a caller that's about to remove one specific
 worktree and wants to know exactly which DB(s) go with it.
 
-Container connection defaults (`localhost:54322`, `postgres`/`testpwd`) can
+Container connection defaults (`127.0.0.1:54322`, `postgres`/`testpwd`) can
 be overridden with `PGDEVKIT_TESTDB_HOST`, `PGDEVKIT_TESTDB_PORT`,
 `PGDEVKIT_TESTDB_USER`, `PGDEVKIT_TESTDB_PASSWORD`, and the image with
 `PGDEVKIT_TESTDB_IMAGE`. Before touching the Docker API, pgdevkit first

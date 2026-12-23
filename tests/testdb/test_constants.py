@@ -19,7 +19,7 @@ def test_defaults_when_env_vars_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PGDEVKIT_TESTDB_CPUS", raising=False)
     try:
         importlib.reload(constants)
-        assert constants.HOST == "localhost"
+        assert constants.HOST == "127.0.0.1"
         assert constants.PORT == 54322
         assert constants.USER == "postgres"
         assert constants.PASSWORD == "testpwd"

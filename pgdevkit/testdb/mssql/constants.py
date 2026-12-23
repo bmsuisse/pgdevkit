@@ -9,7 +9,7 @@ CONTAINER_NAME = "pgdevkit-mssql"
 # documented escape hatch is mcr.microsoft.com/azure-sql-edge (multi-arch,
 # missing a few full-SQL-Server features).
 IMAGE = os.environ.get("PGDEVKIT_TESTDB_MSSQL_IMAGE", "mcr.microsoft.com/mssql/server:2025-latest")
-HOST = os.environ.get("PGDEVKIT_TESTDB_MSSQL_HOST", "localhost")
+HOST = os.environ.get("PGDEVKIT_TESTDB_MSSQL_HOST", "127.0.0.1")
 # Deliberately not SQL Server's native 1433 -- avoids colliding with a
 # locally-installed instance, mirroring how the Postgres container's own
 # default (54322) differs from Postgres's native 5432.
